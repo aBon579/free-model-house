@@ -316,7 +316,11 @@ function AccountSettings({ account, models, onClose, onSave }: { account: Accoun
         <Field label="Max Mode" hint={supportsMax ? '可能提高额度消耗，仅支持的模型生效。' : '当前未发现支持此模式的模型。'}><Switch checked={maxMode} onChange={setMaxMode} label="启用 Max Mode" disabled={op.busy || (!supportsMax && !maxMode)} /></Field>
       </div>
       <Field label="自动领取时间（UTC+8）" hint={claimFloor ? `每天到点领一次，失败当天不重试。该渠道 ${claimFloor} 之后才刷新，不能设得更早；留空表示关闭。` : '每天到点领一次，失败当天不重试；留空表示关闭。'}>
-        <Input type="time" className="w-full" value={autoClaimAt} aria-label="自动领取时间" disabled={op.busy} onChange={e => setAutoClaimAt(e.target.value)} />
+        <div className="flex items-center gap-2">
+          <Input type="time" className="min-w-0 flex-1" value={autoClaimAt} aria-label="自动领取时间" disabled={op.busy} onChange={e => setAutoClaimAt(e.target.value)} />
+          {/* 原生 time 输入框要选中时段再按 Delete 才清得掉，光说"留空表示关闭"没人找得到入口。 */}
+          {!!autoClaimAt && <Button size="sm" disabled={op.busy} onClick={() => setAutoClaimAt('')}>关闭自动领取</Button>}
+        </div>
       </Field>
       {op.error && <ErrorNote>{op.error}</ErrorNote>}
       <div className="flex justify-end gap-2"><Button disabled={op.busy} onClick={onClose}>取消</Button><Button variant="primary" disabled={op.busy || !name.trim()} onClick={() => void op.run(async () => { await onSave({ id: account.id, name: name.trim(), disabledModels: disabled, effort, maxMode, autoClaimAt }); onClose() })}>{op.busy && <Spinner />}保存设置</Button></div>
