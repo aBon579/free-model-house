@@ -44,7 +44,7 @@ const KiloBase = "https://api.kilo.ai/api/gateway"
 //
 // ⚠️ Kilo **不检查** UA（实测免 key 直接通），
 //
-//	但还是发一个 —— 万一以后上游加了检查，我们不至于当场断掉。
+//	但还是发一个 —— 万一以后上游加了检查，也不至于当场断掉。
 const KiloUserAgent = "free-model-house/0.1"
 
 // KiloLane 是 Kilo 免 key 车道。

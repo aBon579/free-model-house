@@ -73,5 +73,4 @@ React、TypeScript、Vite、Tailwind CSS 等 —— 各自许可见
 - 上游的 prompt **可能被记录**
 - FMH 与任何上游厂商无隶属或背书关系
 
-详见 [`docs/design/05-what-we-fake.md`](docs/design/05-what-we-fake.md)
-与 README §7。
+详见 [SECURITY.md](SECURITY.md)。

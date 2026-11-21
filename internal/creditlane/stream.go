@@ -728,7 +728,7 @@ func withCode(text string, code string, obj map[string]any) string {
 //
 //	认错的代价是不重试（保守），漏认的代价是白烧五轮重试。
 //
-// ⚠️ 关键词必须**窄**（参考实现特意警告过）：`quota`、`exceeded` 这种泛词
+// ⚠️ 关键词必须**窄**：`quota`、`exceeded` 这种泛词
 //
 //	会误伤别的错误 —— 上下文超限的文案里就有 "exceeds"，而它该是 CodeClient
 //	（请求自己的错，换账号换模型都没用），被认成额度就是把一次 400

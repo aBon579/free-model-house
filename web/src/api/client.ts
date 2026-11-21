@@ -149,7 +149,7 @@ export function useModels() {
  * ⚠️ **不要用 `gcTime: 0`** ——
  *   那会让 reveal 的 query 在**每次渲染**时被回收并立刻重新请求，
  *   于是 `data` 永远是 `undefined`，界面上的"显示完整 Key"点了没反应。
- *   （实测踩过：请求发了、200、响应体里有完整 Key，但 DOM 还是指纹。）
+ *   （实测：请求 200、响应体里有完整 Key，但 DOM 还是指纹。）
  *
  *   正确做法：reveal 的 query 用**较短的 gcTime**（1 分钟就够），
  *   `staleTime: 0` 保证点"显示"时一定重新取。
