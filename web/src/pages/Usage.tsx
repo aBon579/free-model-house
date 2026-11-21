@@ -19,6 +19,16 @@ export function Usage() {
 
   const daily = useMemo(() => data?.daily ?? [], [data])
 
+  // 按模型列表跟着页顶的 7/14/30 走 —— 服务端固定取最近 30 天，这里再往前截。
+  // 边界与后端同口径：按自然日算，含今天。
+  const rows = useMemo(() => {
+    const list = data?.byModel ?? []
+    const start = new Date()
+    start.setHours(0, 0, 0, 0)
+    start.setDate(start.getDate() - (range - 1))
+    return list.filter((m) => m.lastUsedAt >= start.getTime())
+  }, [data, range])
+
   /**
    * 热力图数据 —— **固定 365 格，永远显示**。
    *
@@ -194,7 +204,7 @@ export function Usage() {
                   <span>
                     “请求”与“回合”分开 —— 回合是用户实际发起的轮次。
                     一行是一段连续调用，按车道与调用 Key 分开记，最近的排最上面；
-                    显示最近 {data.modelWindowDays} 天、最多 {data.modelRowLimit} 条。
+                    显示最近 {range} 天、最多 {data.modelRowLimit} 条。
                   </span>
                   {/* ⚠️ 截断要说出口 —— 不然"表里没有"会被读成"没调用过"。
                       顶部总量与热力图走按天聚合，不受这个上限影响。 */}
@@ -226,7 +236,17 @@ export function Usage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {data.byModel.map((m, i) => {
+                  {rows.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={9}
+                        className="px-4 py-6 text-center text-[12.5px] text-[var(--ink-3)]"
+                      >
+                        最近 {range} 天没有调用记录
+                      </td>
+                    </tr>
+                  ) : (
+                    rows.map((m, i) => {
                     const swapped = m.actualModel && m.actualModel !== m.model
                     return (
                       <tr
@@ -271,7 +291,8 @@ export function Usage() {
                         </td>
                       </tr>
                     )
-                  })}
+                    })
+                  )}
                 </tbody>
               </table>
             </div>
