@@ -12,7 +12,7 @@ import (
 // 这一组测试覆盖「用量页的调用 Key 到底记的是哪一把」。
 //
 // ⚠️ 全程用**内存库** —— 本机文件型 SQLite 不落盘（环境限制），
-//   但内存库跑的是同一套 migrate / PutUsage / ModelUsageAll。
+//   但内存库跑的是同一套 migrate / PutUsage / ModelUsageSessions。
 
 // newKeysForTest 建一个带默认「主 Key」的钥匙管理器。
 func newKeysForTest(t *testing.T) (*Keys, *store.DB) {

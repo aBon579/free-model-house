@@ -44,7 +44,7 @@ func TestMigrateAddsCostColumn(t *testing.T) {
 	defer db2.Close()
 
 	// 数据还在，费用也对。
-	rows, err := db2.ModelUsageAll("2000-01-01")
+	rows, _, err := db2.ModelUsageSessions("2000-01-01", UsageSessionGap, 0)
 	if err != nil {
 		t.Fatalf("读汇总失败: %v", err)
 	}

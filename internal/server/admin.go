@@ -431,10 +431,19 @@ func (a *Admin) handleStatus(w http.ResponseWriter, r *http.Request) {
 	//   不是"清单里标记免费的"。
 	//   免密车道的"免费"是上游的承诺，"可用"是实测的结果 ——
 	//   两者会差很远（被风控、被地区封锁的都不算可用）。
+	// ⚠️ **Credit 账号池与自定义 Key 池按默认可用计入** ——
+	//   这两条车道花的是用户自己的额度，不参与自动探测，
+	//   "没有探测结论"在这里只是"没人去探过"，不是"探出来不行"。
+	//   手动探出明确结果时以结果为准（可用才算、限流/风控/不可用都不算）。
 	available := 0
 	for _, m := range models {
-		if p := a.catalog.Probe(m.ID); p.State == lane.StateAvailable {
+		switch p := a.catalog.Probe(m.ID); p.State {
+		case lane.StateAvailable:
 			available++
+		case lane.StateUnknown, "":
+			if m.Lane == lane.CreditLaneID || m.Lane == lane.CustomLaneID {
+				available++
+			}
 		}
 	}
 	total, _ := a.db.Total("2000-01-01")
@@ -909,21 +918,24 @@ func (a *Admin) applySecrets() {
 
 // handleUsage 返回用量统计。
 func (a *Admin) handleUsage(w http.ResponseWriter, r *http.Request) {
-	days := r.URL.Query().Get("days")
-	if days == "" {
-		days = "30"
-	}
 	// ⚠️ **热力图要整年 365 格** —— 数据窗口固定 366 天
 	//   （含今天，跨年边界才不会缺一格）。
-	//   顶部的总量/按模型表跟着这个窗口走。
+	//   顶部的总量也跟着这个窗口走。
 	from := time.Now().AddDate(0, 0, -366).Format("2006-01-02")
 	daily, _ := a.db.DailyUsageRange(from, "2099-01-01")
-	byModel, _ := a.db.ModelUsageAll(from)
 	total, _ := a.db.Total(from)
+
+	// 「按模型」那张表是**调用记录**，不是累计汇总：只看最近 30 天（含今天）、
+	// 最多 1000 条，超出的更早记录不返回（截断与否一并告诉前端）。
+	listFrom := time.Now().AddDate(0, 0, -(store.UsageSessionDays - 1)).Format("2006-01-02")
+	byModel, capped, _ := a.db.ModelUsageSessions(listFrom, store.UsageSessionGap, store.UsageSessionLimit)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"daily":   daily,
-		"byModel": byModel,
-		"total":   total,
+		"daily":           daily,
+		"byModel":         byModel,
+		"total":           total,
+		"modelWindowDays": store.UsageSessionDays,
+		"modelRowLimit":   store.UsageSessionLimit,
+		"modelRowCapped":  capped,
 	})
 }
 

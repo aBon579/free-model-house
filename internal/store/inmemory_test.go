@@ -125,7 +125,7 @@ func TestUsageKeyLabelGrouping(t *testing.T) {
 		}
 	}
 
-	rows, err := d.ModelUsageAll("2026-11-01")
+	rows, _, err := d.ModelUsageSessions("2026-11-01", UsageSessionGap, 0)
 	if err != nil {
 		t.Fatalf("聚合失败: %v", err)
 	}
@@ -173,7 +173,7 @@ func TestUsageKeyIDSeparatesSameLabelKeys(t *testing.T) {
 		}
 	}
 
-	rows, err := d.ModelUsageAll("2026-11-01")
+	rows, _, err := d.ModelUsageSessions("2026-11-01", UsageSessionGap, 0)
 	if err != nil {
 		t.Fatalf("聚合失败: %v", err)
 	}

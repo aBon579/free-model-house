@@ -185,11 +185,26 @@ export function Usage() {
             </CardBody>
           </Card>
 
-          {/* 按模型 */}
+          {/* 按模型 —— 一行是**一段连续调用**，不是一个模型的累计。 */}
           <Card>
             <CardHeader
               title="按模型"
-              description="“请求”与“回合”分开 —— 回合是用户实际发起的轮次。"
+              description={
+                <>
+                  <span>
+                    “请求”与“回合”分开 —— 回合是用户实际发起的轮次。
+                    一行是一段连续调用，按车道与调用 Key 分开记，最近的排最上面；
+                    显示最近 {data.modelWindowDays} 天、最多 {data.modelRowLimit} 条。
+                  </span>
+                  {/* ⚠️ 截断要说出口 —— 不然"表里没有"会被读成"没调用过"。
+                      顶部总量与热力图走按天聚合，不受这个上限影响。 */}
+                  {data.modelRowCapped ? (
+                    <span className="block text-[var(--warn)]">
+                      已达 {data.modelRowLimit} 条上限，更早的调用记录没有列出（上方总量与热力图仍是整年统计）。
+                    </span>
+                  ) : null}
+                </>
+              }
             />
             <div className="overflow-x-auto">
               <table className="w-full text-[12.5px]">

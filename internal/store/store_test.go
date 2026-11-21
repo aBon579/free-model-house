@@ -311,7 +311,7 @@ func TestUsageAggregation(t *testing.T) {
 	if len(daily) != 1 || daily[0].Requests != 3 {
 		t.Fatalf("按天不对: %+v", daily)
 	}
-	byModel, err := db.ModelUsageAll("2000-01-01")
+	byModel, _, err := db.ModelUsageSessions("2000-01-01", UsageSessionGap, 0)
 	if err != nil {
 		t.Fatalf("读按模型失败: %v", err)
 	}

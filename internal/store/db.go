@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -737,37 +738,121 @@ type ModelUsage struct {
 	CostUSD float64 `json:"costUsd"`
 }
 
-// ModelUsageAll 读按模型的汇总。
-// ⚠️ 按 (请求模型, 实际模型, 调用 Key **id**) 分组 ——
-// 这样"请求 A 但由 B 应答"在数据里是**看得见的**，
-// 而不是被聚合抹平；两把同名/无名的 Key 也不会被混成一行。
-// ⚠️ **按最新调用时间降序** —— 最近在用的排最上面。
-func (d *DB) ModelUsageAll(since string) ([]ModelUsage, error) {
+// 用量页「按模型」这张表的窗口与条数规则。
+const (
+	// UsageSessionGap 是一段调用允许的最大空档：隔得比它久就算下一段。
+	UsageSessionGap = 10 * time.Minute
+	// UsageSessionLimit 是这张表最多返回多少条记录（按最近调用倒序取）。
+	UsageSessionLimit = 1000
+	// UsageSessionDays 是这张表往回看多少天（含今天）。
+	UsageSessionDays = 30
+)
+
+// ModelUsageSessions 把明细切成一条条调用记录。
+//
+// 一条记录 = 同一条车道、同一把 Key 上**连续**的一段调用。连续性断开的两种情况：
+// 相邻两次调用之间空了 gap 以上；或者这一段之后请求的模型换了
+// （实际应答的模型变了也算换，故障转移要在记录里看得见）。
+// 因此同名模型如果在表里出现多次，那是它被分成了几段，不是重复行。
+//
+// ⚠️ 分组带 Key —— 两台设备同时打同一个模型，不该互相把对方那段拉长成"一直在用"。
+// 老数据没有 key_id，退化成按标签分组（与旧聚合的 CASE 一致）。
+//
+// 结果按最近一次调用降序，最多 limit 条（limit ≤ 0 不限）；
+// 第二个返回值说明是否**因为撞上条数上限而砍掉了更早的记录**。
+func (d *DB) ModelUsageSessions(sinceDay string, gap time.Duration, limit int) ([]ModelUsage, bool, error) {
 	rows, err := d.db.Query(
-		`SELECT model, lane, actual_model,
-		        COALESCE(MAX(NULLIF(key_label, '')), '') AS key_label,
-		        key_id,
-		        COALESCE(MAX(NULLIF(key_hint, '')), '') AS key_hint,
-		        SUM(requests), SUM(turns), SUM(input_tokens), SUM(output_tokens), SUM(failed), SUM(cost_usd), MAX(at)
+		`SELECT at, lane, model, actual_model, key_id, key_label, key_hint,
+		        requests, turns, input_tokens, output_tokens, failed, cost_usd
 		 FROM usage WHERE day >= ?
-		 GROUP BY model, lane, actual_model, key_id,
-		          CASE WHEN key_id = '' THEN key_label ELSE '' END
-		 ORDER BY MAX(at) DESC`, since)
+		 ORDER BY lane, key_id, CASE WHEN key_id = '' THEN key_label ELSE '' END, at`, sinceDay)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer rows.Close()
-	out := []ModelUsage{}
-	for rows.Next() {
-		var u ModelUsage
-		if err := rows.Scan(&u.Model, &u.Lane, &u.ActualModel, &u.KeyLabel, &u.KeyID, &u.KeyHint,
-			&u.Requests, &u.Turns,
-			&u.InputTokens, &u.OutputTokens, &u.Failed, &u.CostUSD, &u.LastUsedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, u)
+
+	// 每条 (车道, Key) 流各自记着"当前这条记录到哪了"。
+	type stream struct {
+		idx       int    // 当前记录在 out 里的下标；-1 = 还没开过
+		lastAt    int64  // 上一次调用时间，用来算空档
+		lastModel string // 上一次的请求模型
+		lastAct   string // 上一次实际应答的模型
 	}
-	return out, rows.Err()
+	out := []ModelUsage{}
+	streams := map[string]*stream{}
+	gapMS := gap.Milliseconds()
+
+	for rows.Next() {
+		var (
+			at                                     int64
+			laneID, model, actual, keyID, label    string
+			hint                                   string
+			requests, turns, inTok, outTok, failed int
+			cost                                   float64
+		)
+		if err := rows.Scan(&at, &laneID, &model, &actual, &keyID, &label, &hint,
+			&requests, &turns, &inTok, &outTok, &failed, &cost); err != nil {
+			return nil, false, err
+		}
+		id := keyID
+		if id == "" {
+			id = "label:" + label
+		}
+		// ⚠️ 分隔符不能省：车道名与 Key 直接拼的话，
+		// `zen`+`/a` 和 `zen/`+`a` 会撞成同一条流。
+		key := laneID + "\x00" + id
+		s := streams[key]
+		if s == nil {
+			s = &stream{idx: -1}
+			streams[key] = s
+		}
+		if s.idx >= 0 && at-s.lastAt <= gapMS && model == s.lastModel && actual == s.lastAct {
+			u := &out[s.idx]
+			u.Requests += requests
+			u.Turns += turns
+			u.InputTokens += inTok
+			u.OutputTokens += outTok
+			u.Failed += failed
+			u.CostUSD += cost
+			u.LastUsedAt = at
+			// 标签与指纹取**最近一次非空**的值 —— Key 改过名之后，
+			// 这段调用该显示它现在的名字，而不是段首那个。
+			if label != "" {
+				u.KeyLabel = label
+			}
+			if hint != "" {
+				u.KeyHint = hint
+			}
+		} else {
+			out = append(out, ModelUsage{
+				Model: model, Lane: laneID, ActualModel: actual,
+				KeyLabel: label, KeyID: keyID, KeyHint: hint,
+				Requests: requests, Turns: turns,
+				InputTokens: inTok, OutputTokens: outTok,
+				Failed: failed, LastUsedAt: at, CostUSD: cost,
+			})
+			s.idx = len(out) - 1
+		}
+		s.lastAt, s.lastModel, s.lastAct = at, model, actual
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].LastUsedAt != out[j].LastUsedAt {
+			return out[i].LastUsedAt > out[j].LastUsedAt
+		}
+		if out[i].Model != out[j].Model {
+			return out[i].Model < out[j].Model
+		}
+		return out[i].KeyID < out[j].KeyID
+	})
+	capped := limit > 0 && len(out) > limit
+	if capped {
+		out = out[:limit]
+	}
+	return out, capped, nil
 }
 
 // TotalUsage 是总量汇总。

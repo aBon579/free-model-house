@@ -248,6 +248,12 @@ export interface UsageResponse {
   daily: DailyUsage[]
   byModel: ModelUsage[]
   total: UsageTotal
+  /** 「按模型」这张表往回看多少天（含今天）。 */
+  modelWindowDays: number
+  /** 「按模型」这张表最多返回多少条调用记录。 */
+  modelRowLimit: number
+  /** 是否因为撞上条数上限而没列出更早的调用记录。 */
+  modelRowCapped: boolean
 }
 
 /** 探测结论。 */
