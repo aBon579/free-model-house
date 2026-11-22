@@ -15,7 +15,7 @@ const ranges = [
 /** 用量页。 */
 export function Usage() {
   const { data, isLoading } = useUsage()
-  const [range, setRange] = useState(30)
+  const [range, setRange] = useState(7)
 
   const daily = useMemo(() => data?.daily ?? [], [data])
 
