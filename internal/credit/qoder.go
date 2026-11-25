@@ -134,62 +134,6 @@ func (q *qoderAdapter) Refresh(ctx context.Context, c Credential) (Credential, e
 	return out, nil
 }
 
-func (q *qoderAdapter) Models(ctx context.Context, c Credential) ([]Model, error) {
-	type entry struct {
-		id, name string
-		rate     float64
-		efforts  string
-	}
-	entries := []entry{
-		{"auto", "Auto", .5, ""}, {"qmodel_38max", "Qwen3.8-Max", .5, "none,low,medium,xhigh"}, {"qfmodel", "Qwen3.8-Flash", 0, "none,low,medium,xhigh"},
-		{"qmodel_latest", "Qwen3.7-Max", .5, "none"}, {"qmodel", "Qwen3.7-Plus", .1, "none"}, {"kmodel_latest", "Kimi-K3", 1.4, "low,high,max"}, {"kmodel", "Kimi-K2.8-Preview", .8, "low,high,max"},
-		{"gmodel", "GLM-5.3", .8, "low,high,max"}, {"gfmodel", "GLM-5.3-Flash", .1, "high,max"}, {"dmodel", "DeepSeek-V4-Pro", .5, "none,high,max"}, {"dfmodel", "DeepSeek-Flash", .1, "none,low,high,max"}, {"mmodel", "MiniMax-M3", .2, ""},
-	}
-	if q.china {
-		entries = append(entries, entry{"q37fmodel", "Qwen3.7-Flash", .1, ""}, entry{"gm51model", "GLM-5.2", .6, "none,high,max"})
-	} else {
-		entries = append(entries, entry{"ultimate", "Ultimate", 2, "none,low,medium,high,xhigh,max"}, entry{"performance", "Performance", 1.1, "none,low,medium,high,xhigh,max"}, entry{"efficient", "Efficient", .3, ""}, entry{"smodel", "Sonus", 8, "low,medium,high,xhigh,max"}, entry{"cmodel", "Cantus", 4, "low,medium,high,xhigh,max"})
-	}
-	hour := time.Now().In(time.FixedZone("UTC+8", 8*3600)).Hour()
-	models := make([]Model, 0, len(entries))
-	for _, e := range entries {
-		m := Model{ID: e.id, Name: e.name, ContextWindow: 1000000, Vision: true, Reasoning: true}
-		if e.efforts != "" {
-			m.Efforts = strings.Split(e.efforts, ",")
-		}
-		if e.id == "auto" {
-			m.ContextWindow = 200000
-			m.Reasoning = q.china
-		}
-		if e.id == "mmodel" {
-			m.Reasoning = false
-			if q.china {
-				m.Name = "MiniMax-M2.7"
-				m.Vision = false
-				m.ContextWindow = 200000
-			}
-		}
-		if e.id == "performance" || e.id == "efficient" || e.id == "kmodel_latest" {
-			m.Reasoning = false
-		}
-		if (!q.china && (e.id == "qmodel" || e.id == "qmodel_latest" || e.id == "kmodel")) || (q.china && e.id == "dfmodel") {
-			m.Reasoning = false
-		}
-		price := e.rate
-		if hour >= 22 || hour < 8 {
-			switch e.id {
-			case "qmodel_38max", "qmodel":
-				price *= .4
-			case "qmodel_latest":
-				price *= .2
-			}
-		}
-		m.Multiplier = &price
-		models = append(models, m)
-	}
-	return models, nil
-}
-
 func (q *qoderAdapter) Credits(ctx context.Context, c Credential) (Credits, error) {
 	out := Credits{Balances: []Balance{}, Campaigns: []Campaign{}, UpdatedAt: time.Now().UnixMilli()}
 	var usage, campaigns map[string]any

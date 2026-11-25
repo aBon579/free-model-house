@@ -3,6 +3,7 @@ package credit
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"testing"
 
@@ -193,11 +194,11 @@ func TestImportRejectsBadScheduleBeforeWriting(t *testing.T) {
 	}
 }
 
-// noUpstream 让"测试里碰上游"变成一次崩溃，而不是一次真额度消耗。
+// noUpstream 拒绝所有模型目录请求；测试不会因此访问真实账号。
 type noUpstream struct{}
 
 func (noUpstream) RoundTrip(*http.Request) (*http.Response, error) {
-	panic("credit 状态测试不许连上游")
+	return nil, errors.New("测试里不允许连上游")
 }
 
 // 导入要过 adapter.Validate，所以凭据得给全（这三项都是本地校验，不发上游）。

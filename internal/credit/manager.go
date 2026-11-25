@@ -51,8 +51,9 @@ type Account struct {
 
 type storedAccount struct {
 	Account
-	Credential Credential `json:"credential"`
-	Revision   int64      `json:"revision"`
+	Credential      Credential `json:"credential"`
+	Revision        int64      `json:"revision"`
+	ModelsRefreshAt int64      `json:"modelsRefreshAt,omitempty"`
 }
 
 type state struct {
@@ -515,7 +516,7 @@ func (m *Manager) add(ctx context.Context, provider, name string, c Credential, 
 			name = provider + " 账号"
 		}
 	}
-	a := storedAccount{Account: Account{ID: randomID(), Provider: provider, Name: name, Enabled: true, Models: models, DisabledModels: []string{}}, Credential: c, Revision: 1}
+	a := storedAccount{Account: Account{ID: randomID(), Provider: provider, Name: name, Enabled: true, Models: models, DisabledModels: []string{}}, Credential: c, Revision: 1, ModelsRefreshAt: time.Now().UnixMilli()}
 	accountIdentity(&a)
 	if modelErr != nil {
 		a.Error = modelErr.Error()
@@ -772,17 +773,21 @@ func (m *Manager) RefreshModels(ctx context.Context, id string) error {
 	}
 	a, err = m.activeCredential(ctx, a)
 	if err != nil {
+		_ = m.updateAccount(a, func(v *storedAccount) { v.ModelsRefreshAt = time.Now().UnixMilli() })
 		return err
 	}
 	models, err := m.adapters[a.Provider].Models(ctx, m.credentialFor(a))
 	if err != nil {
-		_ = m.updateAccount(a, func(v *storedAccount) { v.Error = err.Error() })
+		_ = m.updateAccount(a, func(v *storedAccount) { v.ModelsRefreshAt = time.Now().UnixMilli() })
 		return err
 	}
 	if models == nil {
 		models = []Model{}
 	}
-	err = m.updateAccount(a, func(v *storedAccount) { v.Models = models; v.Error = "" })
+	err = m.updateAccount(a, func(v *storedAccount) {
+		v.Models = models
+		v.ModelsRefreshAt = time.Now().UnixMilli()
+	})
 	if err == nil {
 		m.changed()
 	}
@@ -1071,11 +1076,14 @@ func (m *Manager) Prepare(ctx context.Context, id string, in Inference) (Prepare
 
 func (m *Manager) HTTPClient() *http.Client { return m.client }
 
+const qoderModelsRefreshInterval = 30 * time.Minute
+
 func (m *Manager) Run(ctx context.Context) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	for {
 		m.autoClaim(ctx)
+		m.refreshModelCatalogs(ctx)
 		select {
 		case <-ctx.Done():
 			m.mu.Lock()
@@ -1086,6 +1094,24 @@ func (m *Manager) Run(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
+	}
+}
+
+func (m *Manager) refreshModelCatalogs(ctx context.Context) {
+	m.mu.RLock()
+	s := m.copyLocked()
+	m.mu.RUnlock()
+	cutoff := time.Now().Add(-qoderModelsRefreshInterval).UnixMilli()
+	for _, a := range s.Accounts {
+		if ctx.Err() != nil {
+			return
+		}
+		if !a.Enabled || (a.Provider != "qoder" && a.Provider != "qodercn") || a.ModelsRefreshAt > cutoff {
+			continue
+		}
+		jobCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		_ = m.RefreshModels(jobCtx, a.ID)
+		cancel()
 	}
 }
 

@@ -407,8 +407,7 @@ func run(addr, dataDir string, logger *log.Logger) error {
 	defer cancel()
 	go background(ctx, logger, db, vault, registry, catalog, router, admin)
 
-	// ⚠️ **自动领取循环总是启动** —— 每个账号各自决定领不领（`autoClaimAt` 留空即关），
-	//   所以改时刻不用重启，新加的账号也立刻进排期（跟探测调度器同一个道理）。
+	// Credit 后台循环总是启动：账号各自决定自动领取时刻，模型目录按间隔刷新。
 	if creditMgr != nil {
 		go creditMgr.Run(ctx)
 	}

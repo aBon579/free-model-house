@@ -98,7 +98,7 @@ func TestCreditRoutesRequireSession(t *testing.T) {
 	}
 }
 
-// TestCreditStateAndAddAccount 验证快照与「添加账户」走得通，且一次上游都不碰。
+// TestCreditStateAndAddAccount 验证快照与添加账户可用，模型目录失败时保留兜底清单。
 func TestCreditStateAndAddAccount(t *testing.T) {
 	admin, s, session := newCreditAdmin(t, true)
 
@@ -140,8 +140,8 @@ func TestCreditStateAndAddAccount(t *testing.T) {
 	if got := admin.credit.Export(); len(got) != 1 {
 		t.Fatalf("账户该已落进管理器，实际 %d 个", len(got))
 	}
-	if calls := s.admin.credit.HTTPClient().Transport.(*blockedTransport).calls.Load(); calls != 0 {
-		t.Fatalf("添加账户不该碰上游，实际请求 %d 次", calls)
+	if calls := s.admin.credit.HTTPClient().Transport.(*blockedTransport).calls.Load(); calls != 1 {
+		t.Fatalf("添加账号只应请求一次模型目录，实际请求 %d 次", calls)
 	}
 }
 
@@ -168,11 +168,12 @@ func TestCreditExportNeedsConfirm(t *testing.T) {
 	}
 }
 
-// TestCreditTestActionCallsNoUpstream 验证「手动测试」在车道缺席时**不假装成功**。
-func TestCreditTestActionCallsNoUpstream(t *testing.T) {
+// TestCreditTestActionAddsNoInferenceRequest 验证「手动测试」在车道缺席时不假装成功。
+func TestCreditTestActionAddsNoInferenceRequest(t *testing.T) {
 	_, s, session := newCreditAdmin(t, true)
 	creditRequest(t, s, session, http.MethodPost, "/api/credit/accounts",
 		`{"provider":"qoder","name":"测试用","credential":{"accessToken":"at-secret","uid":"uid-1","machineId":"mid-1"}}`)
+	baseline := s.admin.credit.HTTPClient().Transport.(*blockedTransport).calls.Load()
 	rec := creditRequest(t, s, session, http.MethodPost, "/api/credit/accounts/action",
 		`{"id":"does-not-matter","action":"test","model":"qmodel"}`)
 	doc := decodeCredit(t, rec)
@@ -182,17 +183,13 @@ func TestCreditTestActionCallsNoUpstream(t *testing.T) {
 	if doc["message"] == "" || doc["message"] == nil {
 		t.Error("要说清楚为什么没做")
 	}
-	if calls := s.admin.credit.HTTPClient().Transport.(*blockedTransport).calls.Load(); calls != 0 {
-		t.Fatalf("手动测试在车道缺席时不该碰上游，实际请求 %d 次", calls)
+	if calls := s.admin.credit.HTTPClient().Transport.(*blockedTransport).calls.Load(); calls != baseline {
+		t.Fatalf("手动测试在车道缺席时不该新增推理请求，实际请求 %d 次", calls-baseline)
 	}
 }
 
-// TestCreditTestBadTargetHitsNoUpstream 验证点错了卡或模型时**一次上游都不发**。
-//
-// ⚠️ 这条路径是要紧的：手动测试**花的是用户自己的额度**。
-//
-//	如果"模型不属于这张卡"也要先打一发才知道，用户就为一次误点付了钱。
-func TestCreditTestBadTargetHitsNoUpstream(t *testing.T) {
+// TestCreditTestBadTargetAddsNoInferenceRequest 验证选错账号或模型时不发推理请求。
+func TestCreditTestBadTargetAddsNoInferenceRequest(t *testing.T) {
 	admin, s, session, transport := newCreditLaneAdmin(t)
 	rec := creditRequest(t, s, session, http.MethodPost, "/api/credit/accounts",
 		`{"provider":"qoder","name":"测试用","credential":{"accessToken":"at-secret","uid":"uid-1","machineId":"mid-1"}}`)
@@ -204,6 +201,7 @@ func TestCreditTestBadTargetHitsNoUpstream(t *testing.T) {
 	if id == "" {
 		t.Fatalf("响应里没有账户 id：%v", account)
 	}
+	baseline := transport.calls.Load()
 
 	for _, body := range []string{
 		`{"id":"查无此号","action":"test","model":"qmodel"}`,
@@ -216,8 +214,8 @@ func TestCreditTestBadTargetHitsNoUpstream(t *testing.T) {
 		if doc := decodeCredit(t, rec); doc["ok"] != false || doc["message"] == "" || doc["message"] == nil {
 			t.Errorf("响应要给出能看懂的理由：%v", doc)
 		}
-		if calls := transport.calls.Load(); calls != 0 {
-			t.Fatalf("选错目标不该消耗额度，实际请求上游 %d 次", calls)
+		if calls := transport.calls.Load(); calls != baseline {
+			t.Fatalf("选错目标不该新增推理请求，实际请求上游 %d 次", calls-baseline)
 		}
 	}
 	if admin.credit == nil {
@@ -290,8 +288,8 @@ func TestCreditUpdateAutoClaimAt(t *testing.T) {
 			t.Fatalf("快照里的时刻 = %q，期望 %q", got, value)
 		}
 	}
-	if calls := s.admin.credit.HTTPClient().Transport.(*blockedTransport).calls.Load(); calls != 0 {
-		t.Fatalf("设置时刻不该碰上游，实际请求 %d 次", calls)
+	if calls := s.admin.credit.HTTPClient().Transport.(*blockedTransport).calls.Load(); calls != 1 {
+		t.Fatalf("设置领取时刻不该新增模型目录或推理请求，实际请求 %d 次", calls)
 	}
 }
 

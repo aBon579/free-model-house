@@ -172,3 +172,68 @@ func TestPrepareConcurrentIsolation(t *testing.T) {
 		}
 	}
 }
+
+func TestPrepareRequestOfficialWASM(t *testing.T) {
+	const path = "/api/v2/model/list?Encode=1"
+	var previous string
+	for i := 0; i < 2; i++ {
+		req, err := PrepareRequest(context.Background(), fixtureUser(), "fixture-machine-01", "0.1.0", "fixture.example", path, "GET", "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, err := url.Parse(req.URL)
+		if err != nil || u.Scheme != "https" || u.Host != "fixture.example" || u.RequestURI() != "/algo"+path {
+			t.Fatalf("unexpected prepared URL: %q (%v)", req.URL, err)
+		}
+		if req.Body != "" {
+			t.Fatal("GET model catalog unexpectedly has a body")
+		}
+		if !strings.HasPrefix(req.Headers["Authorization"], "Bearer COSY.") {
+			t.Fatal("missing COSY authentication")
+		}
+		encoded, _ := json.Marshal(req)
+		if strings.Contains(string(encoded), fixtureToken) {
+			t.Fatal("plaintext token leaked in generated request")
+		}
+		if string(encoded) == previous {
+			t.Fatal("two requests reused identical encrypted authentication")
+		}
+		previous = string(encoded)
+	}
+}
+
+func TestPrepareRequestRejectsInvalidInputs(t *testing.T) {
+	for _, tc := range []struct {
+		path, method, body string
+		headers            map[string]string
+	}{
+		{path: "api/v2/model/list", method: "GET"},
+		{path: "https://fixture.example/api/v2/model/list", method: "GET"},
+		{path: "/api/v2/model/list\r\nX-Test: x", method: "GET"},
+		{path: "/api/v2/model/list", method: "TRACE"},
+		{path: "/api/v2/model/list", method: "GET", body: "\xff"},
+		{path: "/api/v2/model/list", method: "GET", headers: map[string]string{"Bad\nName": "x"}},
+		{path: "/api/v2/model/list", method: "GET", headers: map[string]string{"X-Test": "x\r\nY: z"}},
+	} {
+		req, err := PrepareRequest(context.Background(), fixtureUser(), "machine", "version", "fixture.example", tc.path, tc.method, tc.body, tc.headers)
+		if err == nil || req.URL != "" || req.Headers != nil || req.Body != "" {
+			t.Fatal("invalid request accepted or partial request returned")
+		}
+		if strings.Contains(err.Error(), fixtureToken) {
+			t.Fatal("error leaked credentials")
+		}
+	}
+}
+
+func TestDecryptServerResponseHandlesPlainText(t *testing.T) {
+	got, err := DecryptServerResponse(context.Background(), fixturePayload)
+	if err == nil {
+		if got != fixturePayload {
+			t.Fatalf("unexpected plaintext result: %q", got)
+		}
+		return
+	}
+	if got != "" || strings.Contains(err.Error(), fixturePayload) {
+		t.Fatal("decryption error leaked response text")
+	}
+}

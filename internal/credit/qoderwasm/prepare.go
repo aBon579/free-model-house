@@ -83,26 +83,11 @@ func Prepare(ctx context.Context, userJSON []byte, machineID, version, host, mod
 		return Request{}, errors.New("qoderwasm: payload must be UTF-8 JSON")
 	}
 
-	rt := wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfig().
-		WithCompilationCache(compilationCache).
-		WithMemoryLimitPages(4096).
-		WithCloseOnContextDone(true))
-	defer rt.Close(context.Background())
-	compiled, err := rt.CompileModule(ctx, officialWASM)
+	bridge, closeRuntime, err := newWASMBridge(ctx)
 	if err != nil {
-		return Request{}, errors.New("qoderwasm: compile official module failed")
+		return Request{}, err
 	}
-	// Do not close compiled code here: the process-lifetime compilation cache
-	// owns it. Closing a request runtime still releases its instance and heap.
-	heap := newObjectHeap()
-	if err = heap.instantiate(ctx, rt, compiled); err != nil {
-		return Request{}, errors.New("qoderwasm: instantiate host imports failed")
-	}
-	mod, err := rt.InstantiateModule(ctx, compiled, wazero.NewModuleConfig().WithStartFunctions())
-	if err != nil {
-		return Request{}, errors.New("qoderwasm: instantiate official module failed")
-	}
-	bridge := wasmBridge{ctx: ctx, mod: mod, heap: heap}
+	defer closeRuntime()
 	canonicalUser, _ := json.Marshal(user)
 	authJSON, err := bridge.stringResult("generate_runtime_auth_fields", nil, []string{string(canonicalUser)}, true)
 	if err != nil {
@@ -139,23 +124,11 @@ func Prepare(ctx context.Context, userJSON []byte, machineID, version, host, mod
 	if req.URL, err = bridge.stringResult("requestresult_url", args, nil, false); err != nil {
 		return Request{}, err
 	}
-	if req.Body, err = bridge.stringResult("requestresult_body", args, nil, false); err != nil {
+	if req.Body, err = bridge.optionalStringResult("requestresult_body", args); err != nil {
 		return Request{}, err
 	}
-	headerResult, err := bridge.call("requestresult_headers", args...)
-	if err != nil {
+	if req.Headers, err = bridge.requestHeaders(resultPtr); err != nil {
 		return Request{}, err
-	}
-	headers, ok := heap.take(uint32(headerResult[0])).(map[string]string)
-	if !ok {
-		return Request{}, errors.New("qoderwasm: headers were not a Map")
-	}
-	req.Headers = make(map[string]string, len(headers))
-	for k, v := range headers {
-		if !validHeaderName(k) || strings.ContainsAny(v, "\r\n\x00") {
-			return Request{}, errors.New("qoderwasm: invalid request header")
-		}
-		req.Headers[k] = v
 	}
 	if err = validateRequest(req, origin, user.SecurityOauthToken); err != nil {
 		return Request{}, err
