@@ -43,8 +43,8 @@ type Backend interface {
 	Snapshot() credit.Snapshot
 	Candidates(provider, model, accountID string) []credit.Account
 	Prepare(ctx context.Context, id string, in credit.Inference) (credit.Prepared, error)
-	RecordSuccess(id string)
-	RecordFailure(id string, err error, delay time.Duration)
+	RecordSuccess(id, model string)
+	RecordFailure(id, model string, err error, delay time.Duration, accountWide bool)
 	HTTPClient() *http.Client
 }
 
@@ -273,12 +273,12 @@ func (l *Lane) Do(ctx context.Context, turn *lane.Turn, emit func(lane.Chunk)) (
 		prepared, err := l.backend.Prepare(ctx, a.ID, in)
 		if err != nil {
 			lastErr = localError(err)
-			l.backend.RecordFailure(a.ID, err, coolLocal)
+			l.backend.RecordFailure(a.ID, model, err, coolLocal, lastErr.ScopeOf() == lane.ScopeAccount)
 			continue
 		}
 		usage, finish, uerr := stream(ctx, prepared, l.backend.HTTPClient(), sink)
 		if uerr == nil {
-			l.backend.RecordSuccess(a.ID)
+			l.backend.RecordSuccess(a.ID, model)
 			return usage, finish, nil
 		}
 		lastErr = uerr
@@ -289,7 +289,7 @@ func (l *Lane) Do(ctx context.Context, turn *lane.Turn, emit func(lane.Chunk)) (
 			// 已经发过内容 → 只能带着这个结论收尾，不许重放。
 			return usage, lane.FinishError, uerr
 		}
-		l.backend.RecordFailure(a.ID, uerr, cooldownOf(uerr))
+		l.backend.RecordFailure(a.ID, model, uerr, cooldownOf(uerr), uerr.ScopeOf() == lane.ScopeAccount)
 		if !rotatable(uerr) {
 			// 换账号还会撞同一个拒绝 —— 别把整池账号挨个试一遍。
 			break
@@ -318,19 +318,16 @@ func guard(emit func(lane.Chunk)) (func(lane.Chunk), func() bool) {
 }
 
 // noCandidate 说清"这个模型现在为什么没有可用账号"。
-//
-// ⚠️ **三种原因的错码不能混**，因为错码决定路由器还试不试：
-//
-//	账号全在冷却 → CodeQuota（等一等有意义，也可以换别的车道）
-//	模型被禁用   → CodeClient（重放还是一样，别再试）
-//	没有账号带它 → CodeCredential（是这条路没了，不是模型坏了）
+// 冷却、禁用、停用和缺模型必须分开，路由器才能正确决定是否继续回落。
 func (l *Lane) noCandidate(provider, model string) *lane.Error {
 	var (
-		known    bool
-		cooling  bool
-		disabled bool
-		offModel bool
+		known          bool
+		accountCooling bool
+		modelCooling   bool
+		disabled       bool
+		offModel       bool
 	)
+	now := time.Now().UnixMilli()
 	for _, a := range l.backend.Snapshot().Accounts {
 		if a.Provider != provider {
 			continue
@@ -354,18 +351,25 @@ func (l *Lane) noCandidate(provider, model string) *lane.Error {
 				offModel = true
 			}
 		}
-		if a.CooldownUntil > time.Now().UnixMilli() {
-			cooling = true
+		if a.CooldownUntil > now {
+			accountCooling = true
+		}
+		if a.ModelCooldowns[model] > now {
+			modelCooling = true
 		}
 	}
 	switch {
 	case !known:
 		return &lane.Error{Code: lane.CodeCredential, Status: 0,
 			Message: "没有 credit 账号带着这个模型：账号可能已删除，或模型清单还没刷新"}
-	case offModel && !cooling && !disabled:
+	case offModel && !accountCooling && !modelCooling && !disabled:
 		return &lane.Error{Code: lane.CodeClient, Message: "这个模型在 credit 账号里被关掉了"}
-	case cooling:
-		return &lane.Error{Code: lane.CodeQuota, Message: "credit 账号正在冷却（上一个请求被拒），稍后再试"}
+	case accountCooling:
+		return &lane.Error{Code: lane.CodeQuota, Scope: lane.ScopeAccount, Message: "credit 账号正在冷却（上一个请求被拒），稍后再试"}
+	case modelCooling:
+		return &lane.Error{Code: lane.CodeQuota, Scope: lane.ScopeProvider, Message: "这个模型在 credit 账号里正在冷却，可切换其他模型"}
+	case disabled:
+		return &lane.Error{Code: lane.CodeCredential, Message: "credit 账号已停用"}
 	default:
 		return &lane.Error{Code: lane.CodeCredential, Message: "credit 账号已停用"}
 	}
@@ -459,11 +463,7 @@ const (
 	coolTransient = 60 * time.Second
 )
 
-// cooldownOf 决定一个失败要把这个账号关多久。
-//
-// ⚠️ **只有账号级的问题才该罚账号** ——
-//
-//	请求本身不合法（CodeClient）换哪个账号都一样，罚它只会让整池空掉。
+// cooldownOf 决定一次失败要冷却多久；冷却范围由错误的 Scope 决定。
 func cooldownOf(uerr *lane.Error) time.Duration {
 	switch uerr.Code {
 	case lane.CodeQuota:

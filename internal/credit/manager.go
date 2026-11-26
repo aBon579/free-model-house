@@ -32,6 +32,8 @@ type Account struct {
 	Credits       *Credits `json:"credits,omitempty"`
 	Error         string   `json:"error,omitempty"`
 	CooldownUntil int64    `json:"cooldownUntil,omitempty"`
+	// ModelCooldowns 只阻塞对应的上游模型，不阻塞账号里的其他模型。
+	ModelCooldowns map[string]int64 `json:"modelCooldowns,omitempty"`
 	// ClaimCooldownUntil / ClaimCooldownKind 只关**领取**这一件事。
 	//
 	// ⚠️ 它和上面的 CooldownUntil 必须是两套开关：那个是推理车道的闸门，
@@ -746,6 +748,7 @@ func (m *Manager) refresh(ctx context.Context, a storedAccount) (storedAccount, 
 		v.Revision++
 		v.Error = ""
 		v.CooldownUntil = 0
+		v.ModelCooldowns = nil
 		// 凭据刷新成功 = "停到人工解除"那一档的前提没了；重新登录走 add()，
 		// 那里整条记录是新建的，天然干净。
 		v.ClaimCooldownUntil, v.ClaimCooldownKind = 0, ""
@@ -975,35 +978,57 @@ func (m *Manager) Reset(id string) error {
 		return err
 	}
 	return m.updateAccount(a, func(v *storedAccount) {
-		v.CooldownUntil, v.Error = 0, ""
+		v.CooldownUntil, v.Error, v.ModelCooldowns = 0, "", nil
 		v.ClaimCooldownUntil, v.ClaimCooldownKind = 0, ""
 	})
 }
-func (m *Manager) RecordFailure(id string, err error, delay time.Duration) {
+func (m *Manager) RecordFailure(id, model string, err error, delay time.Duration, accountWide bool) {
 	a, e := m.account(id)
 	if e != nil {
 		return
 	}
 	_ = m.updateAccount(a, func(v *storedAccount) {
 		v.Error = err.Error()
-		if delay > 0 {
-			v.CooldownUntil = time.Now().Add(delay).UnixMilli()
+		if delay <= 0 {
+			return
+		}
+		until := time.Now().Add(delay).UnixMilli()
+		if accountWide {
+			if until > v.CooldownUntil {
+				v.CooldownUntil = until
+			}
+			return
+		}
+		if v.ModelCooldowns == nil {
+			v.ModelCooldowns = make(map[string]int64)
+		}
+		if until > v.ModelCooldowns[model] {
+			v.ModelCooldowns[model] = until
 		}
 	})
 }
-func (m *Manager) RecordSuccess(id string) {
+func (m *Manager) RecordSuccess(id, model string) {
 	a, e := m.account(id)
 	if e != nil {
 		return
 	}
-	_ = m.updateAccount(a, func(v *storedAccount) { v.Error = ""; v.CooldownUntil = 0 })
+	_ = m.updateAccount(a, func(v *storedAccount) {
+		v.Error = ""
+		v.CooldownUntil = 0
+		delete(v.ModelCooldowns, model)
+		if len(v.ModelCooldowns) == 0 {
+			v.ModelCooldowns = nil
+		}
+	})
 }
 
 func (m *Manager) Candidates(provider, model, accountID string) []Account {
 	s := m.Snapshot()
 	out := []Account{}
+	now := time.Now().UnixMilli()
 	for _, a := range s.Accounts {
-		if a.Provider != provider || !a.Enabled || (accountID != "" && a.ID != accountID) || a.CooldownUntil > time.Now().UnixMilli() {
+		if a.Provider != provider || !a.Enabled || (accountID != "" && a.ID != accountID) ||
+			a.CooldownUntil > now || a.ModelCooldowns[model] > now {
 			continue
 		}
 		disabled := false

@@ -38,6 +38,7 @@ export interface Account {
   credits?: Credits
   error?: string
   cooldownUntil?: number
+  modelCooldowns?: Record<string, number>
   // 领取失败的分档暂停，只影响自动领取；与 cooldownUntil（推理车道的闸门）无关。
   // claimCooldownUntil 为负 = 停到人工解除（重新登录 / 刷新凭据 / 重置状态）。
   claimCooldownUntil?: number

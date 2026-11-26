@@ -379,10 +379,10 @@ const queueWaitSec = 30
 
 // queueWaitCapSec 是排队冷却的上限。
 //
-// ⚠️ 上游偶尔给一个离谱的 retryAfterSeconds（分钟级）。按它把账号关起来，
+// ⚠️ 上游偶尔给一个离谱的 retryAfterSeconds（分钟级）。按它把模型关起来，
 //
 //	用户看到的是"这个模型突然全池不可用"，而实际只要等几秒。
-//	这里罚的是**这个账号**，不是模型 —— 上限只限制等待，不改变结论。
+//	这里罚的是**这个模型**，不是账号 —— 上限只限制等待，不改变结论。
 const queueWaitCapSec = 300
 
 // streamFailure 把一帧流内错误折成统一错误。
@@ -443,18 +443,18 @@ func failureFrom(obj map[string]any, fallbackStatus int) *lane.Error {
 	switch {
 	case code == codeQueued || queuedFlag(obj):
 		return &lane.Error{
-			Code: lane.CodeQuota, Status: status, RetryAfterSec: queueRetrySec(obj),
+			Code: lane.CodeQuota, Scope: lane.ScopeProvider, Status: status, RetryAfterSec: queueRetrySec(obj),
 			Message: withCode("模型正在排队，稍后再试", code, obj),
 		}
 	case code == codeBilling || code == traeQuota || code == traeSoftLimit || looksLikeBilling(text):
 		// 额度/计费类：换**账号**是唯一有效的杠杆，所以按限流处理（可切换、会冷却这个账号），
 		// 而不是当成"这个模型坏了"。
-		return &lane.Error{Code: lane.CodeQuota, Status: status, Message: withCode(text, code, obj)}
+		return &lane.Error{Code: lane.CodeQuota, Scope: lane.ScopeAccount, Status: status, Message: withCode(text, code, obj)}
 	case code == codeAuthExpired || code == traeDeadSession:
 		return &lane.Error{Code: lane.CodeCredential, Status: status,
 			Message: withCode("登录态已失效，请在 Credit 页重新登录", code, obj)}
 	case code == traePlan:
-		return &lane.Error{Code: lane.CodePermission, Status: status,
+		return &lane.Error{Code: lane.CodePermission, Scope: lane.ScopeProvider, Status: status,
 			Message: withCode("账号套餐不包含这个模型", code, obj)}
 	case code == traeBadParam:
 		return &lane.Error{Code: lane.CodeClient, Status: status, Message: withCode(text, code, obj)}

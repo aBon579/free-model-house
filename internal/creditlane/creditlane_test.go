@@ -48,7 +48,7 @@ func (f *fakeBackend) Candidates(provider, model, accountID string) []credit.Acc
 		if accountID != "" && a.ID != accountID {
 			continue
 		}
-		if a.CooldownUntil > time.Now().UnixMilli() {
+		if a.CooldownUntil > time.Now().UnixMilli() || a.ModelCooldowns[model] > time.Now().UnixMilli() {
 			continue
 		}
 		if contains(a.DisabledModels, model) {
@@ -79,13 +79,24 @@ func (f *fakeBackend) Prepare(_ context.Context, id string, in credit.Inference)
 	}, nil
 }
 
-func (f *fakeBackend) RecordSuccess(id string) {
+func (f *fakeBackend) RecordSuccess(id, model string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.records = append(f.records, "ok "+id)
+	for i := range f.accounts {
+		if f.accounts[i].ID != id {
+			continue
+		}
+		f.accounts[i].Error = ""
+		f.accounts[i].CooldownUntil = 0
+		delete(f.accounts[i].ModelCooldowns, model)
+		if len(f.accounts[i].ModelCooldowns) == 0 {
+			f.accounts[i].ModelCooldowns = nil
+		}
+	}
 }
 
-func (f *fakeBackend) RecordFailure(id string, err error, delay time.Duration) {
+func (f *fakeBackend) RecordFailure(id, model string, err error, delay time.Duration, accountWide bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	code := "nil"
@@ -94,6 +105,28 @@ func (f *fakeBackend) RecordFailure(id string, err error, delay time.Duration) {
 		code = string(e.Code)
 	}
 	f.records = append(f.records, fmt.Sprintf("fail %s %s %s", id, code, delay))
+	if delay <= 0 {
+		return
+	}
+	until := time.Now().Add(delay).UnixMilli()
+	for i := range f.accounts {
+		if f.accounts[i].ID != id {
+			continue
+		}
+		f.accounts[i].Error = err.Error()
+		if accountWide {
+			if until > f.accounts[i].CooldownUntil {
+				f.accounts[i].CooldownUntil = until
+			}
+			continue
+		}
+		if f.accounts[i].ModelCooldowns == nil {
+			f.accounts[i].ModelCooldowns = make(map[string]int64)
+		}
+		if until > f.accounts[i].ModelCooldowns[model] {
+			f.accounts[i].ModelCooldowns[model] = until
+		}
+	}
 }
 
 func (f *fakeBackend) HTTPClient() *http.Client { return &http.Client{} }
@@ -510,14 +543,15 @@ func TestTraeInStreamErrorCodes(t *testing.T) {
 	// 这些码**只有 TRAE 自己认得**：措辞是中文的，ClassifyFailure 的英文正则
 	// 认不出来；HTTP 又是 200，走状态码分支也认不出来。
 	cases := []struct {
-		data string
-		want lane.Code
+		data      string
+		want      lane.Code
+		wantScope lane.Scope
 	}{
-		{`{"code":4008,"message":"额度用尽"}`, lane.CodeQuota},
-		{`{"code":"4011","message":"slow down"}`, lane.CodeQuota},
-		{`{"code":401,"message":"session dead"}`, lane.CodeCredential},
-		{`{"code":1005,"message":"plan"}`, lane.CodePermission},
-		{`{"code":4001,"message":"param is invalid"}`, lane.CodeClient},
+		{`{"code":4008,"message":"额度用尽"}`, lane.CodeQuota, lane.ScopeAccount},
+		{`{"code":"4011","message":"slow down"}`, lane.CodeQuota, lane.ScopeAccount},
+		{`{"code":401,"message":"session dead"}`, lane.CodeCredential, lane.ScopeAccount},
+		{`{"code":1005,"message":"plan"}`, lane.CodePermission, lane.ScopeProvider},
+		{`{"code":4001,"message":"param is invalid"}`, lane.CodeClient, lane.ScopeRequest},
 	}
 	for _, tc := range cases {
 		body := "event: error\n" + "data:" + tc.data + "\n\n"
@@ -528,6 +562,9 @@ func TestTraeInStreamErrorCodes(t *testing.T) {
 		}
 		if uerr.Code != tc.want {
 			t.Errorf("%s → %s, want %s", tc.data, uerr.Code, tc.want)
+		}
+		if uerr.ScopeOf() != tc.wantScope {
+			t.Errorf("%s scope = %s, want %s", tc.data, uerr.ScopeOf(), tc.wantScope)
 		}
 	}
 }
@@ -585,6 +622,62 @@ func TestRotatesToNextAccountWhenQuota(t *testing.T) {
 	logged := f.logged()
 	if !strings.Contains(logged, "fail a1 RATE_LIMIT") || !strings.Contains(logged, "ok a2") {
 		t.Errorf("records = %q（被拒的账号要被冷却，成功的要清状态）", logged)
+	}
+}
+
+func TestTraeModelCooldownDoesNotBlockManualSwitch(t *testing.T) {
+	a := account("t1", "trae", "previous")
+	a.Models = append(a.Models, credit.Model{ID: "glm-5.3-flash", Name: "GLM-5.3-Flash", ContextWindow: 1000})
+	plan := "event: error\n" + `data:{"code":1005,"message":"plan"}` + "\n\n"
+	ok := "event: output\n" + `data:{"response":"通了"}` + "\n\n" + "event: done\n" + "data:{}\n\n"
+	srv := upstream(t, sseHandler(plan), sseHandler(ok))
+	l, f := laneFor(srv.URL, "trae", a)
+
+	_, _, uerr := l.Do(context.Background(), turnFor("trae/previous"), nil)
+	if uerr == nil || uerr.Code != lane.CodePermission || uerr.ScopeOf() != lane.ScopeProvider {
+		t.Fatalf("套餐拒绝应为模型级错误：%+v", uerr)
+	}
+	stored := f.Snapshot().Accounts[0]
+	if stored.CooldownUntil != 0 || stored.ModelCooldowns["previous"] <= time.Now().UnixMilli() {
+		t.Fatalf("只应冷却 previous 模型：%+v", stored)
+	}
+
+	var got seen
+	_, _, uerr = l.Do(context.Background(), turnFor("trae/glm-5.3-flash"), got.emit)
+	if uerr != nil {
+		t.Fatalf("手动切换被其他模型的冷却挡住：%v", uerr)
+	}
+	if got.text != "通了" || f.tried() != "t1,t1" {
+		t.Fatalf("切换后应继续请求同一账号：text=%q tried=%q", got.text, f.tried())
+	}
+
+	before := f.tried()
+	_, _, uerr = l.Do(context.Background(), turnFor("trae/previous"), nil)
+	if uerr == nil || uerr.Code != lane.CodeQuota || uerr.ScopeOf() != lane.ScopeProvider {
+		t.Fatalf("原模型仍应保持冷却：%+v", uerr)
+	}
+	if f.tried() != before {
+		t.Fatalf("冷却中的同一模型不应再次打上游：%q → %q", before, f.tried())
+	}
+}
+
+func TestTraeAccountQuotaStillBlocksEveryModel(t *testing.T) {
+	a := account("t1", "trae", "previous")
+	a.Models = append(a.Models, credit.Model{ID: "glm-5.3-flash", Name: "GLM-5.3-Flash", ContextWindow: 1000})
+	quota := "event: error\n" + `data:{"code":4008,"message":"额度用尽"}` + "\n\n"
+	srv := upstream(t, sseHandler(quota))
+	l, f := laneFor(srv.URL, "trae", a)
+
+	_, _, uerr := l.Do(context.Background(), turnFor("trae/previous"), nil)
+	if uerr == nil || uerr.Code != lane.CodeQuota || uerr.ScopeOf() != lane.ScopeAccount {
+		t.Fatalf("账号额度拒绝应为账号级错误：%+v", uerr)
+	}
+	_, _, uerr = l.Do(context.Background(), turnFor("trae/glm-5.3-flash"), nil)
+	if uerr == nil || uerr.Code != lane.CodeQuota || uerr.ScopeOf() != lane.ScopeAccount {
+		t.Fatalf("账号级冷却应阻断其他模型：%+v", uerr)
+	}
+	if f.tried() != "t1" {
+		t.Fatalf("账号冷却期间不应再次打上游：%q", f.tried())
 	}
 }
 
@@ -687,6 +780,8 @@ func TestNoCandidateReasonsAreDistinct(t *testing.T) {
 	off.DisabledModels = []string{"m"}
 	cooling := account("a2", "qoder", "m")
 	cooling.CooldownUntil = time.Now().Add(time.Minute).UnixMilli()
+	modelCooling := account("a5", "qoder", "m")
+	modelCooling.ModelCooldowns = map[string]int64{"m": time.Now().Add(time.Minute).UnixMilli()}
 	deactivated := account("a3", "qoder", "m")
 	deactivated.Enabled = false
 
@@ -697,6 +792,7 @@ func TestNoCandidateReasonsAreDistinct(t *testing.T) {
 	}{
 		{"模型被关掉", []credit.Account{off}, lane.CodeClient},
 		{"账号在冷却", []credit.Account{cooling}, lane.CodeQuota},
+		{"模型在冷却", []credit.Account{modelCooling}, lane.CodeQuota},
 		{"账号被停用", []credit.Account{deactivated}, lane.CodeCredential},
 		{"没有账号带它", []credit.Account{account("a4", "qoder", "别的")}, lane.CodeCredential},
 	}
