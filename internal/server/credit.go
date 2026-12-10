@@ -56,6 +56,10 @@ func (a *Admin) handleCredit(w http.ResponseWriter, r *http.Request) {
 		}
 		// 快照只读内存里的账号状态；Qoder 的模型表是本地的，不发上游请求。
 		writeJSON(w, http.StatusOK, m.Snapshot())
+	case "/daily":
+		// ⚠️ **各渠道的今日消耗与剩余积分** —— 首页卡片用。
+		//   只读内存里的余额快照，不发上游请求（余额由后台刷新）。
+		writeJSON(w, http.StatusOK, map[string]any{"providers": m.DailyUsage()})
 	case "/accounts":
 		var body struct {
 			Provider   string            `json:"provider"`

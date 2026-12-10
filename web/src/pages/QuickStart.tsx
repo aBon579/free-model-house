@@ -6,6 +6,22 @@ import { CopyField } from '../components/common'
 import { copyToClipboard } from '../lib/clipboard'
 import { useKeys, useStatus } from '../api/client'
 
+/**
+ * 格式化积分数量。
+ *
+ * ⚠️ **小数要保留** —— 额度可能是 12.5 这种；
+ *   四舍五入到整数会让人以为"用光了"或"还很多"。
+ * ⚠️ **超过 1000 用千分位** —— 几万积分不带分隔符很难读。
+ */
+function formatPoints(n: number): string {
+  if (!Number.isFinite(n)) return '—'
+  const rounded = Math.round(n * 100) / 100
+  const s = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2)
+  const [int, dec] = s.split('.')
+  const withSep = int.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+  return dec ? `${withSep}.${dec}` : withSep
+}
+
 /** 各个 Agent 工具的接入片段。 */
 interface Target {
   key: string
@@ -212,6 +228,43 @@ export function QuickStart() {
 
         {/* 侧栏：状态速览 */}
         <div className="space-y-4">
+          {/* ⚠️ **各渠道的今日消耗与剩余积分** ——
+              花的是用户自己的额度，所以"今天花了多少、还剩多少"
+              是最该一眼看到的东西。
+              ⚠️ **单位不合并** —— 不同渠道的「1,000」不是一种东西，
+              所以每渠道一行，不做跨渠道汇总。 */}
+          {status?.creditDaily && status.creditDaily.length > 0 ? (
+            <Card>
+              <CardHeader title="自有额度" description="今天花了多少、还剩多少。" />
+              <CardBody className="space-y-2.5">
+                {status.creditDaily.map((c) => (
+                  <div key={c.provider} className="text-[12.5px]">
+                    <div className="flex items-baseline justify-between">
+                      <span className="text-[var(--ink-2)]">{c.providerName}</span>
+                      {c.known ? (
+                        <span className="tnum text-[var(--ink-3)]">
+                          剩 {formatPoints(c.remaining)}
+                          {c.unit ? ` ${c.unit}` : ''}
+                        </span>
+                      ) : (
+                        <span className="text-[var(--ink-3)]">未知</span>
+                      )}
+                    </div>
+                    {c.known ? (
+                      <div className="mt-0.5 flex items-baseline justify-between text-[11.5px]">
+                        <span className="text-[var(--ink-3)]">今日消耗</span>
+                        <span className="tnum text-[var(--warn)]">
+                          {formatPoints(c.usedToday)}
+                          {c.unit ? ` ${c.unit}` : ''}
+                        </span>
+                      </div>
+                    ) : null}
+                  </div>
+                ))}
+              </CardBody>
+            </Card>
+          ) : null}
+
           <Card>
             <CardHeader title="现在有什么" />
             <CardBody className="space-y-3">

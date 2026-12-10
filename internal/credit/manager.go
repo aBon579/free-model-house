@@ -56,6 +56,17 @@ type storedAccount struct {
 	Credential      Credential `json:"credential"`
 	Revision        int64      `json:"revision"`
 	ModelsRefreshAt int64      `json:"modelsRefreshAt,omitempty"`
+	// DailyBaseline 是"今日消耗"的基线 —— 今天零点那一刻的**累计**已用量。
+	//
+	// ⚠️ **为什么要有它** ——
+	//
+	//	上游只报**累计**已用（从账号创建算起），没有"今日"这一说。
+	//	今日消耗 = 今天的累计已用 − 今天零点的累计已用。
+	//	基线带日期，跨天自动失效（于是消耗从 0 重新累积）。
+	//
+	// ⚠️ **没有基线时今日消耗 = 0** —— 刚加的账号没有基线，
+	//	报 0 比报一个假的巨大数字诚实。
+	DailyBaseline *dailyBaseline `json:"dailyBaseline,omitempty"`
 }
 
 type state struct {
@@ -835,7 +846,11 @@ func (m *Manager) Credits(ctx context.Context, id string) (Credits, error) {
 		_ = m.updateAccount(a, func(v *storedAccount) { v.Error = err.Error() })
 		return credits, err
 	}
-	err = m.updateAccount(a, func(v *storedAccount) { v.Credits = &credits; v.Error = "" })
+	err = m.updateAccount(a, func(v *storedAccount) {
+		v.Credits = &credits
+		v.Error = ""
+		m.syncDailyBaseline(v, credits)
+	})
 	return credits, err
 }
 
@@ -987,7 +1002,11 @@ func (m *Manager) Claim(ctx context.Context, id, campaignID string) ([]ClaimResu
 	m.setClaimHold(a, worst)
 	fresh, ferr := adapter.Credits(ctx, cred)
 	if ferr == nil {
-		_ = m.updateAccount(a, func(v *storedAccount) { v.Credits = &fresh; v.Error = "" })
+		_ = m.updateAccount(a, func(v *storedAccount) {
+			v.Credits = &fresh
+			v.Error = ""
+			m.syncDailyBaseline(v, fresh)
+		})
 	}
 	return results, nil
 }
@@ -1125,12 +1144,30 @@ func (m *Manager) HTTPClient() *http.Client { return m.client }
 
 const qoderModelsRefreshInterval = 30 * time.Minute
 
+// creditBalanceRefreshInterval 是后台刷新**余额**的间隔。
+//
+// ⚠️ **为什么要有它** ——
+//
+//	「今日消耗」是**累计已用的日差值**，而余额平时只在用户手动点
+//	「刷新列表」或领取后更新 —— 那样首页的"今日消耗"会一直停在
+//	上一次手动刷新的值，看着像"没有消耗"。
+//
+//	余额查询是**只读**的上游接口，不产生推理请求、不消耗额度，
+//	代价只有一次网络往返。
+const creditBalanceRefreshInterval = 10 * time.Minute
+
 func (m *Manager) Run(ctx context.Context) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
+	lastBalance := time.Time{}
 	for {
 		m.autoClaim(ctx)
 		m.refreshModelCatalogs(ctx)
+		// ⚠️ **定期刷新余额** —— 让首页的「今日消耗」自己走起来。
+		if time.Since(lastBalance) >= creditBalanceRefreshInterval {
+			lastBalance = time.Now()
+			m.refreshBalances(ctx)
+		}
 		select {
 		case <-ctx.Done():
 			m.mu.Lock()
@@ -1141,6 +1178,33 @@ func (m *Manager) Run(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
+	}
+}
+
+// refreshBalances 刷新所有启用账号的余额。
+//
+// ⚠️ **只刷启用的账号** —— 停用的账号不占上游额度，
+//
+//	也不用为它发请求。
+//
+// ⚠️ **只查余额，不刷凭据** —— 刷凭据（Refresh）会动令牌、
+//
+//	改冷却状态，是"重活"；查余额（Credits）是**只读**的上游接口，
+//	不产生推理请求、不消耗额度，代价只有一次网络往返。
+func (m *Manager) refreshBalances(ctx context.Context) {
+	m.mu.RLock()
+	s := m.copyLocked()
+	m.mu.RUnlock()
+	for _, a := range s.Accounts {
+		if ctx.Err() != nil {
+			return
+		}
+		if !a.Enabled {
+			continue
+		}
+		jobCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		_, _ = m.Credits(jobCtx, a.ID)
+		cancel()
 	}
 }
 

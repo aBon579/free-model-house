@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { KeyRound, Lock } from 'lucide-react'
+import { CheckCircle2, Download, ExternalLink, KeyRound, Lock } from 'lucide-react'
 import { PageTitle } from '../components/Shell'
 import {
   Button,
@@ -16,9 +16,10 @@ import {
   cn,
 } from '../components/ui'
 import { useToast } from '../components/toast'
-import type { Settings } from '../api/types'
+import type { Settings, UpdateCheckResult } from '../api/types'
 import {
   useChangePassword,
+  useCheckUpdate,
   useModels,
   useSaveSettings,
   useSettings,
@@ -338,8 +339,97 @@ export function Settings() {
             </div>
           </CardBody>
         </Card>
+
+        {/* ⚠️ **检查更新** ——
+            问 GitHub 有没有新版本。走**后端**查：GitHub 的 API 不给
+            任意来源发 CORS 头，浏览器直连会被拦；管理台没有外网时
+            后端配的代理出口才有用。 */}
+        <UpdateCard />
       </div>
     </>
+  )
+}
+
+/** 「检查更新」卡片。 */
+function UpdateCard() {
+  const check = useCheckUpdate()
+  const toast = useToast()
+  const [result, setResult] = useState<UpdateCheckResult | null>(null)
+
+  async function doCheck() {
+    setResult(null)
+    try {
+      const res = await check.mutateAsync()
+      setResult(res)
+      if (res.updateAvailable) {
+        toast.ok(`有新版本：${res.latest}`)
+      } else if (res.error) {
+        toast.bad('检查失败')
+      } else {
+        toast.ok('已是最新版本')
+      }
+    } catch (e) {
+      setResult({ current: '', updateAvailable: false, error: (e as Error).message })
+    }
+  }
+
+  return (
+    <Card>
+      <CardHeader
+        title="检查更新"
+        actions={
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={doCheck}
+            disabled={check.isPending}
+          >
+            {check.isPending ? '检查中…' : '检查'}
+          </Button>
+        }
+      />
+      <CardBody className="space-y-2 text-[12.5px] leading-[19px] text-[var(--ink-2)]">
+        {result?.updateAvailable ? (
+          <>
+            <div className="flex items-center gap-2">
+              <Download size={13} className="text-[var(--accent)]" />
+              <span>
+                新版本 <b>{result.latest}</b> 可用（当前 {result.current}）
+              </span>
+            </div>
+            {result.notes ? (
+              <div className="whitespace-pre-wrap rounded-[var(--r-sm)] border border-[var(--line)] bg-[var(--surface-2)] px-3 py-2 text-[11.5px] text-[var(--ink-3)]">
+                {result.notes}
+              </div>
+            ) : null}
+            {result.url ? (
+              <a
+                href={result.url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 text-[var(--accent)] hover:underline"
+              >
+                <ExternalLink size={12} />
+                打开发布页
+              </a>
+            ) : null}
+          </>
+        ) : result?.error ? (
+          <div className="text-[var(--ink-3)]">检查失败：{result.error}</div>
+        ) : result ? (
+          <div className="flex items-center gap-2">
+            <CheckCircle2 size={13} className="text-[var(--ok)]" />
+            <span>
+              已是最新版本（{result.current}）
+            </span>
+          </div>
+        ) : (
+          <div className="text-[var(--ink-3)]">
+            检查 GitHub 上有没有比当前版本新的发布。
+          </div>
+        )}
+      </CardBody>
+    </Card>
   )
 }
 

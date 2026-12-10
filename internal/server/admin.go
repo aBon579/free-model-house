@@ -221,6 +221,8 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		a.handleKeyDelete(w, r)
 	case "/gateway-tier":
 		a.handleGatewayTier(w, r)
+	case "/update/check":
+		a.handleUpdateCheck(w, r)
 	case "/secrets":
 		a.handleSecrets(w, r)
 	case "/usage":
@@ -421,12 +423,6 @@ func (a *Admin) handleStatus(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	models := a.catalog.Models()
-	free := 0
-	for _, m := range models {
-		if m.Free {
-			free++
-		}
-	}
 	// ⚠️ **"可用模型"= 探测验证过可用的** ——
 	//   不是"清单里标记免费的"。
 	//   免密车道的"免费"是上游的承诺，"可用"是实测的结果 ——
@@ -435,8 +431,25 @@ func (a *Admin) handleStatus(w http.ResponseWriter, r *http.Request) {
 	//   这两条车道花的是用户自己的额度，不参与自动探测，
 	//   "没有探测结论"在这里只是"没人去探过"，不是"探出来不行"。
 	//   手动探出明确结果时以结果为准（可用才算、限流/风控/不可用都不算）。
+	//
+	// ⚠️ **只统计启用的车道** ——
+	//   关掉的车道不参与路由，它的模型留着"可用"计数会让人以为
+	//   那些模型还能调到。已关闭的车道模型数另有"模型池"口径。
+	//
+	// ⚠️ **直接问开关，不查注册表** ——
+	//   注册表里没有的车道（还没初始化完、测试里用空注册表）
+	//   开关会回答"默认开"，不能被当成"没这条车道 → 全滤掉"。
+	laneEnabled := func(id string) bool {
+		if a.switches != nil {
+			return a.switches.Enabled(id)
+		}
+		return true
+	}
 	available := 0
 	for _, m := range models {
+		if !laneEnabled(m.Lane) {
+			continue
+		}
 		switch p := a.catalog.Probe(m.ID); p.State {
 		case lane.StateAvailable:
 			available++
@@ -444,6 +457,20 @@ func (a *Admin) handleStatus(w http.ResponseWriter, r *http.Request) {
 			if m.Lane == lane.CreditLaneID || m.Lane == lane.CustomLaneID {
 				available++
 			}
+		}
+	}
+	// ⚠️ **模型池与可用模型同一个口径：只算启用的车道** ——
+	//   关掉的车道不参与路由，它的模型不该出现在这两个数字里
+	//   （否则"可用模型"看着很大，实际一个都调不到）。
+	enabledModels := 0
+	enabledFree := 0
+	for _, m := range models {
+		if !laneEnabled(m.Lane) {
+			continue
+		}
+		enabledModels++
+		if m.Free {
+			enabledFree++
 		}
 	}
 	total, _ := a.db.Total("2000-01-01")
@@ -454,18 +481,22 @@ func (a *Admin) handleStatus(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{
 		"version":         Version,
 		"lanes":           lanes,
-		"modelCount":      len(models),
-		"freeModels":      free,
+		"modelCount":      enabledModels,
+		"freeModels":      enabledFree,
 		"availableModels": available,
 		"lanKeyHint":      store.CredentialHint(a.keys.LanKey()),
 		"usage":           total,
 		// ⚠️ **必须改密码** —— 前端要弹"设置新密码"。
 		"mustChangePassword": a.mustChangePassword(r),
 	}
+	// ⚠️ **各渠道的今日消耗与剩余积分** —— 首页卡片用。
+	//   只读内存快照，不发上游请求。
+	if a.credit != nil {
+		out["creditDaily"] = a.credit.DailyUsage()
+	}
 	if a.egress != nil {
 		e := a.egress.Last()
-		out["egress"] = map[string]any{
-			"ip":      e.IP,
+		out["egress"] = map[string]any{"ip": e.IP,
 			"country": e.Country,
 			"at":      e.At,
 			"err":     e.Err,

@@ -1,4 +1,4 @@
-﻿// 手写的类型 —— 后端 Go 结构体的镜像。
+// 手写的类型 —— 后端 Go 结构体的镜像。
 //
 // ⚠️ **不用代码生成**：后端结构体很少变，而生成器会引入一个构建步骤
 //（然后那个步骤迟早会坏）。手写的代价是"后端改了字段这里要跟着改"，
@@ -165,6 +165,49 @@ export interface StatusResponse {
   laneLocks?: Record<string, LaneLockInfo>
   /** 车道开关（哪条车道开不开）。 */
   laneSwitches?: Record<string, boolean>
+  /**
+   * 各渠道的今日消耗与剩余积分。
+   *
+   * ⚠️ **只统计启用车道的模型**（modelCount / availableModels）——
+   *   关掉的车道不参与路由，它的模型不该出现在这两个数字里。
+   */
+  creditDaily?: CreditDaily[]
+}
+
+/** 检查更新的结果。 */
+export interface UpdateCheckResult {
+  /** 当前版本。 */
+  current: string
+  /** GitHub 上的最新版（查不到时为空）。 */
+  latest?: string
+  /** 有新版。 */
+  updateAvailable: boolean
+  /** 新版的 release 页。 */
+  url?: string
+  /** 新版发布时间（epoch 秒）。 */
+  publishedAt?: number
+  /** 新版发布说明的前几行。 */
+  notes?: string
+  /** 检查失败的原因（成功时为空）。 */
+  error?: string
+}
+
+/** 各渠道的今日消耗与剩余积分。 */
+export interface CreditDaily {
+  provider: string
+  providerName: string
+  /** 今日消耗（单位与 remaining 一致）。 */
+  usedToday: number
+  /** 剩余积分。 */
+  remaining: number
+  /** 总额（上游报得出才有）。 */
+  total: number
+  /** 单位（points / credits …）。 */
+  unit: string
+  accounts: number
+  enabledAccounts: number
+  /** 有没有可算的余额数据（false = 未配账号 / 查询失败）。 */
+  known: boolean
 }
 
 /**

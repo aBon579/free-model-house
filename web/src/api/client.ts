@@ -1,4 +1,4 @@
-﻿import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type {
   ApiKey,
   CustomKey,
@@ -13,6 +13,7 @@ import type {
   SecretInfo,
   Settings,
   StatusResponse,
+  UpdateCheckResult,
   UsageResponse,
 } from './types'
 
@@ -336,6 +337,19 @@ export function useSaveProxy() {
       qc.invalidateQueries({ queryKey: ['proxy'] })
       qc.invalidateQueries({ queryKey: ['status'] })
     },
+  })
+}
+
+/**
+ * 检查更新 —— 问 GitHub 有没有新版本。
+ *
+ * ⚠️ 走**后端**而不是浏览器直连 ——
+ *   GitHub 的 API 不给任意来源发 CORS 头，浏览器直连会被拦；
+ *   管理台也可能没有外网（那时后端的代理出口才有用）。
+ */
+export function useCheckUpdate() {
+  return useMutation({
+    mutationFn: () => post<UpdateCheckResult>('/api/update/check'),
   })
 }
 
