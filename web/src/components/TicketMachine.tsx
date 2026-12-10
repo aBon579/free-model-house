@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 /**
  * **小票机**（装饰件）—— 运行时信息小票的"打印机"。
@@ -67,108 +67,137 @@ export function TicketMachine({
   const bars = useMemo(() => fakeBars('fmh-ticket'), [])
   const no = ticketNo(now)
 
+  const shellRef = useRef<HTMLDivElement>(null)
+  const outletRef = useRef<HTMLDivElement>(null)
+  // ticketMargin 是小票要**往上挪**多少（负值）。
+  //
+  // ⚠️ **公式**：设外壳下沿为 x、出口上沿为 m，
+  //   小票的上沿 = (m - x) / 2 + x —— 也就是 m 与 x 的中点。
+  //   换算成"相对外壳下沿往上挪多少"就是 (m - x) / 2（负值）。
+  //
+  // ⚠️ **必须实测** —— 壳体高度取决于内容（显示屏、toggle…），
+  //   写死数值会在内容一变就错位。
+  const [ticketMargin, setTicketMargin] = useState<number | undefined>(undefined)
+
+  useLayoutEffect(() => {
+    const shell = shellRef.current
+    const outlet = outletRef.current
+    if (!shell || !outlet) return
+    const x = shell.getBoundingClientRect().bottom
+    const m = outlet.getBoundingClientRect().top
+    setTicketMargin((m - x) / 2)
+  }, [])
+
   return (
     <div className={className}>
-      {/* ── 外壳 ── */}
+      {/* ── 外壳 ──
+          ⚠️ **横向不留 padding** —— 内边距给里面的内容块，
+            这样"出口"与"小票"的宽度都以同一个盒子为基准，
+            才能保证出口比票宽。 */}
       <div
-        className="rounded-[var(--r-lg)] border border-[var(--line)] bg-[var(--surface-2)] p-3"
+        ref={shellRef}
+        className="relative z-0 rounded-[var(--r-lg)] border border-[var(--line)] bg-[var(--surface-2)]"
         style={{ boxShadow: 'var(--shadow-2)' }}
       >
-        {/* 顶栏：品牌字 + 指示灯 */}
-        <div className="flex items-start justify-between">
-          <div>
-            <div className="text-[15px] font-bold leading-none tracking-[0.14em] text-[var(--ink)]">
-              FREE MODEL HOUSE
+        <div className="p-3">
+          {/* 顶栏：品牌字 + 指示灯 */}
+          <div className="flex items-start justify-between">
+            <div>
+              <div className="text-[15px] font-bold leading-none tracking-[0.14em] text-[var(--ink)]">
+                FREE MODEL HOUSE
+              </div>
+              <div className="mt-1 h-[2px] w-14 rounded-full bg-[var(--accent)]" />
             </div>
-            <div className="mt-1 h-[2px] w-14 rounded-full bg-[var(--accent)]" />
-          </div>
-          <span
-            className="mt-0.5 h-2 w-2 shrink-0 rounded-full"
-            style={{
-              background: 'var(--switch-on)',
-              boxShadow:
-                '0 0 0 1px color-mix(in srgb, var(--switch-on) 45%, transparent), 0 0 7px 1px color-mix(in srgb, var(--switch-on) 65%, transparent)',
-            }}
-            title="就绪"
-          />
-        </div>
-
-        {/* 显示屏 */}
-        <div className="mt-3 rounded-[var(--r-sm)] border border-[var(--line)] bg-[var(--ink)] px-2.5 py-2">
-          <div className="flex items-baseline justify-between font-[family-name:var(--mono)] text-[11px] leading-[15px] text-[var(--surface)]">
-            <span>{monthDay(now)}</span>
-            <span>{weekday(now)}</span>
-          </div>
-          <div className="mt-0.5 font-[family-name:var(--mono)] text-[12px] leading-[16px] text-[var(--surface)]">
-            Free model house tickets
-          </div>
-        </div>
-
-        {/* 底栏：toggle 在右下角 */}
-        <div className="mt-3 flex items-end justify-end">
-          {/* toggle 槽 —— 凹陷的暗边 + 立体的胶囊旋钮。 */}
-          <div
-            className="relative h-[18px] w-[42px] shrink-0 rounded-full"
-            style={{
-              background: 'var(--surface)',
-              boxShadow:
-                'inset 0 1px 3px color-mix(in srgb, var(--ink) 28%, transparent), inset 0 -1px 0 color-mix(in srgb, var(--surface) 92%, black)',
-            }}
-            title="装饰"
-          >
             <span
-              className="absolute top-[2px] h-[14px] w-[18px] rounded-full"
+              className="mt-0.5 h-2 w-2 shrink-0 rounded-full"
               style={{
-                left: 21,
-                background:
-                  'linear-gradient(180deg, var(--surface) 0%, var(--surface-2) 100%)',
+                background: 'var(--switch-on)',
                 boxShadow:
-                  '0 1px 2px color-mix(in srgb, var(--ink) 35%, transparent), inset 0 1px 0 color-mix(in srgb, white 55%, transparent)',
+                  '0 0 0 1px color-mix(in srgb, var(--switch-on) 45%, transparent), 0 0 7px 1px color-mix(in srgb, var(--switch-on) 65%, transparent)',
               }}
+              title="就绪"
             />
-            <span
-              className="absolute top-[3px] text-[7px] font-bold leading-[12px] text-[var(--ink-3)]"
-              style={{ left: 4 }}
-            >
-              I
-            </span>
-            <span
-              className="absolute top-[3px] text-[7px] font-bold leading-[12px] text-[var(--ink-3)]"
-              style={{ right: 4 }}
-            >
-              O
-            </span>
           </div>
-        </div>
 
-        {/* ── 出口 ──
-            ⚠️ **比票宽** —— 票从缝里出来时两侧要露出缝的边缘，
-              这才是"从机器里伸出来"的透视。
-            ⚠️ **离壳体下沿有安全距离** —— 它是壳体上一个**独立的凹槽**，
-              不是贴着边的装饰线。
-            ⚠️ **立体** —— 上暗下亮：看着像一道切进壳体的缝。 */}
-        <div className="mt-4 px-[14%]">
-          <div
-            className="h-[8px] w-full rounded-full"
-            style={{
-              background: 'var(--line)',
-              boxShadow:
-                'inset 0 2px 4px color-mix(in srgb, var(--ink) 42%, transparent), inset 0 -1px 0 color-mix(in srgb, white 50%, transparent)',
-            }}
-            title="小票出口"
-          />
+          {/* 显示屏 */}
+          <div className="mt-3 rounded-[var(--r-sm)] border border-[var(--line)] bg-[var(--ink)] px-2.5 py-2">
+            <div className="flex items-baseline justify-between font-[family-name:var(--mono)] text-[11px] leading-[15px] text-[var(--surface)]">
+              <span>{monthDay(now)}</span>
+              <span>{weekday(now)}</span>
+            </div>
+            <div className="mt-0.5 font-[family-name:var(--mono)] text-[12px] leading-[16px] text-[var(--surface)]">
+              Free model house tickets
+            </div>
+          </div>
+
+          {/* 底栏：toggle 在右下角 */}
+          <div className="mt-3 flex items-end justify-end">
+            {/* toggle 槽 —— 凹陷的暗边 + 立体的胶囊旋钮。 */}
+            <div
+              className="relative h-[18px] w-[42px] shrink-0 rounded-full"
+              style={{
+                background: 'var(--surface)',
+                boxShadow:
+                  'inset 0 1px 3px color-mix(in srgb, var(--ink) 28%, transparent), inset 0 -1px 0 color-mix(in srgb, var(--surface) 92%, black)',
+              }}
+              title="装饰"
+            >
+              <span
+                className="absolute top-[2px] h-[14px] w-[18px] rounded-full"
+                style={{
+                  left: 21,
+                  background:
+                    'linear-gradient(180deg, var(--surface) 0%, var(--surface-2) 100%)',
+                  boxShadow:
+                    '0 1px 2px color-mix(in srgb, var(--ink) 35%, transparent), inset 0 1px 0 color-mix(in srgb, white 55%, transparent)',
+                }}
+              />
+              <span
+                className="absolute top-[3px] text-[7px] font-bold leading-[12px] text-[var(--ink-3)]"
+                style={{ left: 4 }}
+              >
+                I
+              </span>
+              <span
+                className="absolute top-[3px] text-[7px] font-bold leading-[12px] text-[var(--ink-3)]"
+                style={{ right: 4 }}
+              >
+                O
+              </span>
+            </div>
+          </div>
+
+          {/* ── 出口：壳体最下面的一个元件 ──
+              ⚠️ **比票宽** —— 票从它里面出来时左右两边露出缝的边缘。
+              ⚠️ **立体** —— 上暗下亮：看着像一道切进去的缝。 */}
+          <div className="mt-4 mx-[7%]">
+            <div
+              ref={outletRef}
+              className="h-[11px] w-full rounded-full"
+              style={{
+                background: 'var(--line)',
+                boxShadow:
+                  'inset 0 2px 4px color-mix(in srgb, var(--ink) 42%, transparent), inset 0 -1px 0 color-mix(in srgb, white 50%, transparent)',
+              }}
+              title="小票出口"
+            />
+          </div>
         </div>
       </div>
 
-      {/* ── 票：从出口里探出来 ──
-          ⚠️ **上沿盖住出口的下半**（负 margin），
-            **上半露出**（票比出口窄，两侧也露出缝）。
-            所以票的上沿不是被"贴住"，而是被"插进"缝里。 */}
+      {/* ── 票 ──
+          上沿 = (m - x) / 2 + x（m 出口上沿、x 外壳下沿），
+          也就是 m 与 x 的中点 —— 用负 margin 把它从外壳下沿往上挪。
+
+          ⚠️ 票比出口**窄** —— 左右两边露出缝的边缘。 */}
       <div
-        className="relative mx-auto -mt-[7px] w-[86%] rounded-b-[var(--r-sm)] border-x border-b border-[var(--line)] bg-[var(--surface)] px-3 pb-2.5 pt-4"
-        style={{ boxShadow: 'var(--shadow-1)' }}
+        className="relative z-10 mx-auto w-[76%] rounded-b-[var(--r-sm)] border-x border-b border-[var(--line)] bg-[var(--surface)] px-3 pb-2.5 pt-3"
+        style={{
+          marginTop: ticketMargin,
+          boxShadow: 'var(--shadow-1)',
+        }}
       >
-        {/* 票面顶部：被出口压住的一条阴影 —— 出口的暗影落在票上，才有层次。 */}
+        {/* 票面顶部：压在出口上的暗影。 */}
         <div
           className="pointer-events-none absolute inset-x-0 top-0 h-[7px]"
           style={{
