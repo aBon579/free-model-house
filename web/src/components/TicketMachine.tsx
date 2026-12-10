@@ -71,9 +71,10 @@ export function TicketMachine({
   const outletRef = useRef<HTMLDivElement>(null)
   // ticketMargin 是小票要**往上挪**多少（负值）。
   //
-  // ⚠️ **公式**：设外壳下沿为 x、出口上沿为 m，
-  //   小票的上沿 = (m - x) / 2 + x —— 也就是 m 与 x 的中点。
-  //   换算成"相对外壳下沿往上挪多少"就是 (m - x) / 2（负值）。
+  // ⚠️ **票的上沿落在出口上沿往下 5px 处** ——
+  //
+  //	出口高 11px，票从 m+5 开始 → 出口的上 5px 完全可见，
+  //	下 6px 被票盖住（"遮住大部分"），左右也各露出一条缝的边缘。
   //
   // ⚠️ **必须实测** —— 壳体高度取决于内容（显示屏、toggle…），
   //   写死数值会在内容一变就错位。
@@ -85,7 +86,8 @@ export function TicketMachine({
     if (!shell || !outlet) return
     const x = shell.getBoundingClientRect().bottom
     const m = outlet.getBoundingClientRect().top
-    setTicketMargin((m - x) / 2)
+    // 票的上沿 = m + 5（出口上沿往下 5px）。
+    setTicketMargin(m + 5 - x)
   }, [])
 
   return (
