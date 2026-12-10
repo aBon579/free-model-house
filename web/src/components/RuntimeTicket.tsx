@@ -27,8 +27,7 @@ export function formatClock(ms: number): string {
 /**
  * **运行信息小票** —— 首页右下角那块信息板。
  *
- * ⚠️ **没有标题** —— 它不是一"张卡片"，是贴在状态板上的一张小票：
- *   上半是几行数据，下半是能扫的条形码。
+ * ⚠️ 数据**印在票纸上**（跟着票从机器里出来），不是浮在旁边的卡片。
  */
 export function RuntimeTicket({
   startedAt,
@@ -65,25 +64,5 @@ export function RuntimeTicket({
     ['上次探测', formatClock(lastProbeAt ?? 0)],
   ]
 
-  return (
-    <div className={className}>
-      {/* 小票机 —— 外壳 + 从出口探出来的票身 */}
-      <TicketMachine />
-
-      {/* 票面上的数据 —— 印在票纸上 */}
-      <div className="mt-2 rounded-[var(--r-sm)] border border-[var(--line)] bg-[var(--surface)] px-3 py-2">
-        {rows.map(([label, value]) => (
-          <div
-            key={label}
-            className="flex items-baseline justify-between gap-3 py-[2px]"
-          >
-            <span className="text-[11.5px] text-[var(--ink-3)]">{label}</span>
-            <span className="tnum truncate text-[12px] font-medium text-[var(--ink)]">
-              {value}
-            </span>
-          </div>
-        ))}
-      </div>
-    </div>
-  )
+  return <TicketMachine rows={rows} className={className} />
 }
