@@ -4,7 +4,9 @@ import { PageTitle } from '../components/Shell'
 import { Card, CardBody, CardHeader, Badge, Button, cn } from '../components/ui'
 import { CopyField } from '../components/common'
 import { copyToClipboard } from '../lib/clipboard'
+import { CREDIT_LOGOS, CREDIT_LOGO_BADGE } from '../lib/creditLogos'
 import { useKeys, useStatus } from '../api/client'
+import type { ProviderId } from '../api/credit'
 
 /**
  * 格式化积分数量。
@@ -227,39 +229,83 @@ export function QuickStart() {
 
           {/* ③ 积分额度 ——
               放在左栏「选工具」下方，与它同宽。
-              ⚠️ **不合并单位** —— 不同渠道的「1,000」不是一种东西，
-              所以每渠道一行，不做跨渠道汇总。 */}
+              ⚠️ **大卡内嵌小卡** —— 每个渠道一张小卡（带 logo），
+              四个渠道平铺；比一堆文字行更好认。
+              ⚠️ **单位不合并** —— 不同渠道的「1,000」不是一种东西，
+              所以每渠道一张卡，不做跨渠道汇总。 */}
           {status?.creditDaily && status.creditDaily.length > 0 ? (
             <Card>
               <CardHeader
                 title="③ 积分额度"
-                description="今天花了多少、还剩多少。"
+                description="今天花了多少、还剩多少 —— 自己的账号，自己的额度。"
               />
-              <CardBody className="space-y-2.5">
-                {status.creditDaily.map((c) => (
-                  <div key={c.provider} className="text-[12.5px]">
-                    <div className="flex items-baseline justify-between">
-                      <span className="text-[var(--ink-2)]">{c.providerName}</span>
-                      {c.known ? (
-                        <span className="tnum text-[var(--ink-3)]">
-                          剩 {formatPoints(c.remaining)}
-                          {c.unit ? ` ${c.unit}` : ''}
+              <CardBody>
+                <div className="grid gap-2.5 sm:grid-cols-2">
+                  {status.creditDaily.map((c) => (
+                    <div
+                      key={c.provider}
+                      className="rounded-[var(--r-md)] border border-[var(--line)] bg-[var(--surface-2)] p-3"
+                    >
+                      <div className="flex items-center gap-2">
+                        <span className="relative shrink-0">
+                          <img
+                            src={CREDIT_LOGOS[c.provider as ProviderId]}
+                            alt={c.providerName}
+                            className="h-7 w-7 rounded-[6px]"
+                            loading="lazy"
+                          />
+                          {CREDIT_LOGO_BADGE[c.provider as ProviderId] ? (
+                            <span className="absolute -bottom-1 -right-1 rounded-[3px] bg-[var(--accent)] px-[3px] text-[8px] font-semibold leading-[12px] text-white">
+                              {CREDIT_LOGO_BADGE[c.provider as ProviderId]}
+                            </span>
+                          ) : null}
                         </span>
-                      ) : (
-                        <span className="text-[var(--ink-3)]">未知</span>
-                      )}
-                    </div>
-                    {c.known ? (
-                      <div className="mt-0.5 flex items-baseline justify-between text-[11.5px]">
-                        <span className="text-[var(--ink-3)]">今日消耗</span>
-                        <span className="tnum text-[var(--warn)]">
-                          {formatPoints(c.usedToday)}
-                          {c.unit ? ` ${c.unit}` : ''}
+                        <span className="truncate text-[12.5px] font-medium text-[var(--ink-2)]">
+                          {c.providerName}
                         </span>
                       </div>
-                    ) : null}
-                  </div>
-                ))}
+
+                      {c.known ? (
+                        <div className="mt-2.5 space-y-1">
+                          <div className="flex items-baseline justify-between">
+                            <span className="text-[11.5px] text-[var(--ink-3)]">剩余</span>
+                            <span className="tnum text-[13.5px] font-semibold text-[var(--ink)]">
+                              {formatPoints(c.remaining)}
+                              {c.unit ? (
+                                <span className="ml-1 text-[11px] font-normal text-[var(--ink-3)]">
+                                  {c.unit}
+                                </span>
+                              ) : null}
+                            </span>
+                          </div>
+                          <div className="flex items-baseline justify-between">
+                            <span className="text-[11.5px] text-[var(--ink-3)]">今日消耗</span>
+                            <span className="tnum text-[12.5px] font-medium text-[var(--warn)]">
+                              {formatPoints(c.usedToday)}
+                              {c.unit ? (
+                                <span className="ml-1 text-[10.5px] font-normal text-[var(--ink-3)]">
+                                  {c.unit}
+                                </span>
+                              ) : null}
+                            </span>
+                          </div>
+                          {c.total > 0 ? (
+                            <div className="flex items-baseline justify-between">
+                              <span className="text-[11.5px] text-[var(--ink-3)]">总额</span>
+                              <span className="tnum text-[11.5px] text-[var(--ink-3)]">
+                                {formatPoints(c.total)}
+                              </span>
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : (
+                        <div className="mt-2.5 text-[11.5px] text-[var(--ink-3)]">
+                          {c.accounts > 0 ? '余额未知' : '还没有账号'}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
               </CardBody>
             </Card>
           ) : null}

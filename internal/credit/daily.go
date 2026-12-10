@@ -148,11 +148,16 @@ func providerDaily(accounts []storedAccount, day string) DailyUsedInfo {
 }
 
 // providerName 给渠道 id 一个显示名。
+//
+// ⚠️ **id 必须与 Credit.tsx 的 channels 对齐** ——
+//
+//	Qoder 中国版的 id 是 `qodercn`（无连字符），写成 `qoder-cn`
+//	会让中国版在首页显示成 id 原文。
 func providerName(id string) string {
 	switch strings.ToLower(id) {
 	case "qoder":
 		return "Qoder"
-	case "qoder-cn":
+	case "qodercn":
 		return "Qoder 中国版"
 	case "trae":
 		return "TRAE"
