@@ -339,12 +339,30 @@ func (m *Manager) copyLocked() state {
 	return s
 }
 
+// allProviders 是系统支持的**全部渠道**（固定四个，与有没有账号无关）。
+//
+// ⚠️ **单一来源** ——
+//
+//	Snapshot() 与 DailyUsage() 都用它，
+//	免得两处各写一份、哪天加渠道漏了一处。
+//	（之前 DailyUsage 只列"有账号的渠道"，
+//	于是没登录的渠道在首页连卡片都不出现 —— 那不对：
+//	渠道是系统提供的，用户没配账号不代表这个渠道不存在。）
+func allProviders() []Provider {
+	return []Provider{
+		{ID: "qoder", Name: "Qoder", LoginModes: []string{"default"}},
+		{ID: "qodercn", Name: "Qoder 中国版", LoginModes: []string{"default"}},
+		{ID: "trae", Name: "TRAE", LoginModes: []string{"default"}},
+		{ID: "minimax", Name: "MiniMax Code", LoginModes: []string{"default"}},
+	}
+}
+
 func (m *Manager) Snapshot() Snapshot {
 	m.mu.RLock()
 	s := m.copyLocked()
 	m.mu.RUnlock()
 	out := Snapshot{Accounts: []Account{}, Providers: []Provider{}}
-	for _, p := range []Provider{{ID: "qoder", Name: "Qoder", LoginModes: []string{"default"}}, {ID: "qodercn", Name: "Qoder 中国版", LoginModes: []string{"default"}}, {ID: "trae", Name: "TRAE", LoginModes: []string{"default"}}, {ID: "minimax", Name: "MiniMax Code", LoginModes: []string{"default"}}} {
+	for _, p := range allProviders() {
 		p.Models = []Model{}
 		seen := map[string]bool{}
 		for _, a := range s.Accounts {

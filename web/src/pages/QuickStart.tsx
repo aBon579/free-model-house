@@ -276,8 +276,7 @@ export function QuickStart() {
                               {CREDIT_LOGO_BADGE[c.provider as ProviderId]}
                             </span>
                           ) : null}
-                        </span>
-                        <span className="truncate text-[12.5px] font-medium text-[var(--ink-2)]">
+                        </span>                        <span className="truncate text-[12.5px] font-medium text-[var(--ink-2)]">
                           {c.providerName}
                         </span>
                       </div>

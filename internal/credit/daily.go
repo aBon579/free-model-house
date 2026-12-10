@@ -2,7 +2,6 @@ package credit
 
 import (
 	"context"
-	"strings"
 	"time"
 )
 
@@ -108,17 +107,17 @@ func baselineFor(a storedAccount, day string) *dailyBaseline {
 }
 
 // providerDaily 汇总一个渠道下所有账号的今日消耗与剩余积分。
+//
+// ⚠️ Provider / ProviderName 由调用方填（渠道表是权威）——
+//
+//	账号里的 provider 可能是历史遗留写法，不能拿它当显示名。
 func providerDaily(accounts []storedAccount, day string) DailyUsedInfo {
-	info := DailyUsedInfo{Provider: "", ProviderName: ""}
+	info := DailyUsedInfo{}
 	var total, remaining, used float64
 	var unit string
 	known := false
 
 	for _, a := range accounts {
-		if info.Provider == "" {
-			info.Provider = a.Provider
-			info.ProviderName = providerName(a.Provider)
-		}
 		info.Accounts++
 		if a.Enabled {
 			info.EnabledAccounts++
@@ -146,27 +145,6 @@ func providerDaily(accounts []storedAccount, day string) DailyUsedInfo {
 	info.Unit = unit
 	info.Known = known
 	return info
-}
-
-// providerName 给渠道 id 一个显示名。
-//
-// ⚠️ **id 必须与 Credit.tsx 的 channels 对齐** ——
-//
-//	Qoder 中国版的 id 是 `qodercn`（无连字符），写成 `qoder-cn`
-//	会让中国版在首页显示成 id 原文。
-func providerName(id string) string {
-	switch strings.ToLower(id) {
-	case "qoder":
-		return "Qoder"
-	case "qodercn":
-		return "Qoder 中国版"
-	case "trae":
-		return "TRAE"
-	case "minimax":
-		return "MiniMax Code"
-	default:
-		return id
-	}
 }
 
 // syncDailyBaseline 维护账号的今日消耗基线。
@@ -198,6 +176,13 @@ func (m *Manager) syncDailyBaseline(a *storedAccount, c Credits) {
 // DailyUsage 返回各渠道的今日消耗与剩余积分。
 //
 // ⚠️ **按渠道分开** —— 不同渠道的额度单位不合并、不换算。
+//
+// ⚠️ **四个渠道恒定出现** ——
+//
+//	渠道是系统提供的，用户没配账号不代表渠道不存在。
+//	之前只列"有账号的渠道"，于是没登录的那个渠道在首页
+//	连卡片都不显示 —— 用户会以为功能里没这个渠道。
+//	现在没账号的渠道也给一行（known=false，界面显示"还没有账号"）。
 func (m *Manager) DailyUsage() []DailyUsedInfo {
 	m.mu.Lock()
 	accounts := m.copyLocked().Accounts
@@ -205,16 +190,18 @@ func (m *Manager) DailyUsage() []DailyUsedInfo {
 
 	day := creditDay(time.Now())
 	byProvider := map[string][]storedAccount{}
-	var order []string
 	for _, a := range accounts {
-		if _, seen := byProvider[a.Provider]; !seen {
-			order = append(order, a.Provider)
-		}
 		byProvider[a.Provider] = append(byProvider[a.Provider], a)
 	}
-	out := make([]DailyUsedInfo, 0, len(order))
-	for _, p := range order {
-		out = append(out, providerDaily(byProvider[p], day))
+
+	out := make([]DailyUsedInfo, 0, len(allProviders()))
+	for _, p := range allProviders() {
+		info := providerDaily(byProvider[p.ID], day)
+		// ⚠️ **显示名以渠道表为准** —— 账号里的 provider 可能是
+		//   历史遗留的写法，不能拿它当显示名。
+		info.Provider = p.ID
+		info.ProviderName = p.Name
+		out = append(out, info)
 	}
 	return out
 }

@@ -58,9 +58,6 @@ func TestDailyUsedIsDeltaFromBaseline(t *testing.T) {
 	if info.Remaining != 700 {
 		t.Fatalf("剩余该是 700，实际 %v", info.Remaining)
 	}
-	if info.Provider != "minimax" || info.ProviderName != "MiniMax Code" {
-		t.Fatalf("渠道不对: %q / %q", info.Provider, info.ProviderName)
-	}
 	if info.Accounts != 1 || info.EnabledAccounts != 1 {
 		t.Fatalf("账号数不对: %d / %d", info.Accounts, info.EnabledAccounts)
 	}
