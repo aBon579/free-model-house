@@ -172,8 +172,17 @@ func TestManagerLoginPipelineCompletes(t *testing.T) {
 	if login.URL == "" || login.Code != "TEST-CODE" {
 		t.Fatalf("登录会话没有带上授权链接与用户码: %#v", login)
 	}
-	if login.State != "pending" {
-		t.Fatalf("state = %q", login.State)
+	// ⚠️ **状态可能是 pending 也可能是 success** ——
+	//
+	//	StartLogin 内部已经把轮询跑起来了，而这里的假适配器
+	//	第一次 PollLogin 就交出凭据。goroutine 抢在 StartLogin
+	//	返回之前跑完时，login.State 已经是 "success"。
+	//
+	//	所以这里**不能**断言状态是 pending —— 那是在赌调度顺序，
+	//	在快机器上会随机失败（实测 linux/amd64 与 darwin/arm64 上失败）。
+	//	"会话有效"这件事由上面两行（URL + 用户码）保证就够了。
+	if login.State != "pending" && login.State != "success" {
+		t.Fatalf("登录会话状态不对: %q", login.State)
 	}
 
 	// 框架自己会轮询（除 TRAE 那一档，它走手工粘贴回调）。
