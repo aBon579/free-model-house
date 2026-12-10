@@ -139,13 +139,13 @@ export function QuickStart() {
   const activeTarget = targets.find((t) => t.key === active) ?? targets[0]
   const snippet = activeTarget.snippet(baseURL, lanKey)
 
-  // ⚠️ **条形码内容** —— "这台机器是谁、在哪、什么版本"。
+  // ⚠️ **条形码内容** —— 只放版本号。
   //
-  //	扫出来能直接对上号：贴到设备标签上，看到条码就知道是哪个网关。
-  //	只放机器能读的东西（地址 + 版本），不放凭据。
+  //	扫出来就知道这台机器跑的是哪一版。
+  //	不放地址（扫了也不知道该连哪）也不放任何凭据。
   const ticketValue = useMemo(
-    () => `${origin.replace(/^https?:\/\//, '')} v${status?.version ?? '?'}`,
-    [origin, status?.version],
+    () => `FMH v${status?.version ?? '?'}`,
+    [status?.version],
   )
 
   return (
