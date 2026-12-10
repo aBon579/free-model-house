@@ -139,15 +139,6 @@ export function QuickStart() {
   const activeTarget = targets.find((t) => t.key === active) ?? targets[0]
   const snippet = activeTarget.snippet(baseURL, lanKey)
 
-  // ⚠️ **条形码内容** —— 只放版本号。
-  //
-  //	扫出来就知道这台机器跑的是哪一版。
-  //	不放地址（扫了也不知道该连哪）也不放任何凭据。
-  const ticketValue = useMemo(
-    () => `FMH v${status?.version ?? '?'}`,
-    [status?.version],
-  )
-
   return (
     <>
       <PageTitle
@@ -434,7 +425,6 @@ export function QuickStart() {
             egressCountry={status?.egress?.country}
             totalRequests={status?.usage?.requests}
             lastProbeAt={status?.lastProbeAt}
-            barcodeValue={ticketValue}
           />
         </div>
       </div>

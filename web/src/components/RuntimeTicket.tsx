@@ -1,4 +1,4 @@
-import { Barcode } from './Barcode'
+import { TicketMachine } from './TicketMachine'
 
 /**
  * **运行时长** —— 从进程启动到现在。
@@ -25,14 +25,10 @@ export function formatClock(ms: number): string {
 }
 
 /**
- * **运行信息小票** —— 首页右下角的一块信息板。
+ * **运行信息小票** —— 首页右下角那块信息板。
  *
  * ⚠️ **没有标题** —— 它不是一"张卡片"，是贴在状态板上的一张小票：
  *   上半是几行数据，下半是能扫的条形码。
- *
- * ⚠️ **条形码装的是什么** —— 网关自己的地址 + 版本 + 启动时刻。
- *   扫出来的是"这台机器是谁、在哪、什么时候起的"，
- *   贴到设备标签上就能对上号。
  */
 export function RuntimeTicket({
   startedAt,
@@ -40,7 +36,6 @@ export function RuntimeTicket({
   egressCountry,
   totalRequests,
   lastProbeAt,
-  barcodeValue,
   className,
 }: {
   /** 进程启动时刻（epoch ms）。 */
@@ -53,13 +48,10 @@ export function RuntimeTicket({
   totalRequests?: number
   /** 上次探测时刻（epoch ms）。 */
   lastProbeAt?: number
-  /** 条形码内容。 */
-  barcodeValue: string
   /** 外层类名（用来控制对齐）。 */
   className?: string
 }) {
-  const uptime =
-    startedAt && startedAt > 0 ? Date.now() - startedAt : 0
+  const uptime = startedAt && startedAt > 0 ? Date.now() - startedAt : 0
 
   const rows: Array<[string, React.ReactNode]> = [
     ['运行时长', formatUptime(uptime)],
@@ -74,30 +66,23 @@ export function RuntimeTicket({
   ]
 
   return (
-    <div
-      className={
-        'fmh-ticket rounded-[var(--r-md)] border border-[var(--line)] bg-[var(--surface)] px-3.5 py-3 ' +
-        (className ?? '')
-      }
-    >
-      {rows.map(([label, value]) => (
-        <div
-          key={label}
-          className="flex items-baseline justify-between gap-3 py-[3px]"
-        >
-          <span className="text-[11.5px] text-[var(--ink-3)]">{label}</span>
-          <span className="tnum truncate text-[12.5px] font-medium text-[var(--ink)]">
-            {value}
-          </span>
-        </div>
-      ))}
+    <div className={className}>
+      {/* 小票机 —— 外壳 + 从出口探出来的票身 */}
+      <TicketMachine />
 
-      {/* 条形码 —— 机器读的，人眼读上面那几行。 */}
-      <div className="mt-2.5 border-t border-dashed border-[var(--line)] pt-2.5">
-        <Barcode value={barcodeValue} />
-        <div className="mono mt-1 truncate text-center text-[10px] text-[var(--ink-3)]">
-          {barcodeValue}
-        </div>
+      {/* 票面上的数据 —— 印在票纸上 */}
+      <div className="mt-2 rounded-[var(--r-sm)] border border-[var(--line)] bg-[var(--surface)] px-3 py-2">
+        {rows.map(([label, value]) => (
+          <div
+            key={label}
+            className="flex items-baseline justify-between gap-3 py-[2px]"
+          >
+            <span className="text-[11.5px] text-[var(--ink-3)]">{label}</span>
+            <span className="tnum truncate text-[12px] font-medium text-[var(--ink)]">
+              {value}
+            </span>
+          </div>
+        ))}
       </div>
     </div>
   )
