@@ -60,6 +60,23 @@ func (a *Admin) handleCredit(w http.ResponseWriter, r *http.Request) {
 		// ⚠️ **各渠道的今日消耗与剩余积分** —— 首页卡片用。
 		//   只读内存里的余额快照，不发上游请求（余额由后台刷新）。
 		writeJSON(w, http.StatusOK, map[string]any{"providers": m.DailyUsage()})
+	case "/refresh-balances":
+		// ⚠️ **立刻刷新余额** —— 首页每次打开都调一次。
+		//
+		//	后台每 10 分钟刷一次，但用户可能刚在别处用掉了积分，
+		//	回来看首页却还是旧的数字。这里查一次，数字才跟得上直觉。
+		//
+		//	⚠️ **只查余额，不刷凭据** —— 不产生推理请求、不消耗额度。
+		//
+		//	⚠️ **立刻返回，不等上游** ——
+		//	上游可能慢（几秒到十几秒），同步等会把首页卡住。
+		//	这里起个后台任务，响应里先给**当前**的数；
+		//	前端拿到响应后再刷新一次 status，那时就带上新数了。
+		go m.RefreshBalancesNow(context.WithoutCancel(r.Context()))
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"ok":        true,
+			"providers": m.DailyUsage(),
+		})
 	case "/accounts":
 		var body struct {
 			Provider   string            `json:"provider"`

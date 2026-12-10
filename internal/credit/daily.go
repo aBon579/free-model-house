@@ -1,6 +1,7 @@
 package credit
 
 import (
+	"context"
 	"strings"
 	"time"
 )
@@ -216,4 +217,21 @@ func (m *Manager) DailyUsage() []DailyUsedInfo {
 		out = append(out, providerDaily(byProvider[p], day))
 	}
 	return out
+}
+
+// RefreshBalancesNow 立刻刷新所有启用账号的余额。
+//
+// ⚠️ **给"打开首页时刷新一次"用** ——
+//
+//	后台每 10 分钟刷一次，但用户可能刚在别处用掉了积分、
+//	回来看首页却还是旧的数字。打开首页时立刻查一次，
+//	数字才跟得上他的直觉。
+//
+// ⚠️ **同步执行** —— 调用方（HTTP handler）要等它返回，
+//
+//	这样前端拿到响应时余额已经是新的。
+//
+// ⚠️ **不产生推理请求、不消耗额度** —— 只是查余额。
+func (m *Manager) RefreshBalancesNow(ctx context.Context) {
+	m.refreshBalances(ctx)
 }

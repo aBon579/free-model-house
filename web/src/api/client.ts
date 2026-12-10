@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type {
   ApiKey,
+  CreditDaily,
   CustomKey,
   KeysResponse,
   LogsResponse,
@@ -336,6 +337,31 @@ export function useSaveProxy() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['proxy'] })
       qc.invalidateQueries({ queryKey: ['status'] })
+    },
+  })
+}
+
+/**
+ * 立刻刷新各渠道余额（只查余额，不刷凭据、不产生推理请求）。
+ *
+ * ⚠️ 首页**每次打开**调一次 —— 后台每 10 分钟刷一次，
+ *   用户可能在别处用掉了积分，回来看首页还是旧数字。
+ *
+ * ⚠️ **后端是异步的**（上游可能慢几秒，同步等会把首页卡住）——
+ *   所以过一会儿再拉一次 status，那时就带上新数了。
+ */
+export function useRefreshBalances() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: () =>
+      post<{ ok: boolean; providers: CreditDaily[] }>('/api/credit/refresh-balances'),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['status'] })
+      // ⚠️ **再拉一次** —— 上面的 invalidate 拿到的是**刷新前**的数
+      //   （后端是异步刷的）。过几秒再拉一次才是新的。
+      setTimeout(() => {
+        qc.invalidateQueries({ queryKey: ['status'] })
+      }, 4000)
     },
   })
 }

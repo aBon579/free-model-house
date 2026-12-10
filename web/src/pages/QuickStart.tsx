@@ -1,11 +1,11 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Check, Copy, X } from 'lucide-react'
 import { PageTitle } from '../components/Shell'
 import { Card, CardBody, CardHeader, Badge, Button, cn } from '../components/ui'
 import { CopyField } from '../components/common'
 import { copyToClipboard } from '../lib/clipboard'
 import { CREDIT_LOGOS, CREDIT_LOGO_BADGE } from '../lib/creditLogos'
-import { useKeys, useStatus } from '../api/client'
+import { useKeys, useRefreshBalances, useStatus } from '../api/client'
 import type { ProviderId } from '../api/credit'
 
 /**
@@ -110,6 +110,23 @@ export function QuickStart() {
   const [active, setActive] = useState(targets[0].key)
   const [revealed, setRevealed] = useState(false)
   const { data: fullKeys } = useKeys(revealed)
+
+  // ⚠️ **每次打开首页刷新一次积分** ——
+  //
+  //	后台每 10 分钟刷一次余额，但用户可能刚在别处用掉了积分，
+  //	回来看首页却还是旧的数字 —— 打开时立刻查一次，数字才跟得上直觉。
+  //
+  //	⚠️ **只查余额** —— 不产生推理请求、不消耗额度；
+  //	也**不刷新凭据**（那是另一件事，会动令牌）。
+  //
+  //	⚠️ **组件挂载时触发一次** —— 从别的页切回首页会重新挂载，
+  //	于是"每次打开首页"都成立；页面停留期间不重复刷（15 秒轮询够了）。
+  const refreshBalances = useRefreshBalances()
+  useEffect(() => {
+    refreshBalances.mutate()
+    // ⚠️ 有意只依赖挂载 —— 依赖 mutate 会每次渲染都触发。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   // ⚠️ **用浏览器的实际地址**算 base URL ——
   // 用户是通过 NAS-IP 访问的，写死 localhost 是错的。
@@ -236,7 +253,7 @@ export function QuickStart() {
           {status?.creditDaily && status.creditDaily.length > 0 ? (
             <Card>
               <CardHeader
-                title="③ 积分额度"
+                title="积分额度"
                 description="今天花了多少、还剩多少 —— 自己的账号，自己的额度。"
               />
               <CardBody>
