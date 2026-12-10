@@ -108,8 +108,25 @@ func TestCreditStateAndAddAccount(t *testing.T) {
 	}
 	doc := decodeCredit(t, rec)
 	providers, _ := doc["providers"].([]any)
-	if len(providers) != 3 {
-		t.Fatalf("该有 3 个渠道，实际 %d：%s", len(providers), rec.Body.String())
+	if len(providers) != 4 {
+		t.Fatalf("该有 4 个渠道，实际 %d：%s", len(providers), rec.Body.String())
+	}
+	// ⚠️ 每个渠道都要有浏览器登录入口 —— 少了哪个，页面上那个标签页
+	// 就只剩"导入凭据"一条路，而用户以为是自己点漏了。
+	ids := map[string]bool{}
+	for _, item := range providers {
+		provider, _ := item.(map[string]any)
+		id, _ := provider["id"].(string)
+		ids[id] = true
+		modes, _ := provider["loginModes"].([]any)
+		if len(modes) == 0 {
+			t.Errorf("渠道 %s 没有登录方式", id)
+		}
+	}
+	for _, want := range []string{"qoder", "qodercn", "trae", "minimax"} {
+		if !ids[want] {
+			t.Errorf("快照里少了渠道 %s", want)
+		}
 	}
 	if accounts, _ := doc["accounts"].([]any); len(accounts) != 0 {
 		t.Fatalf("新库不该有账户：%v", accounts)

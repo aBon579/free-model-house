@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """检查 scratch 运行时阶段的陷阱。
 
-⚠️ 为什么需要这个：
+为什么需要这个：
    Docker 一次只报**一个**错 —— 修完一个才暴露下一个。
-   FMH 在 NAS 上连续踩了四个：401 镜像源 / go mod download exit 1 /
-   zoneinfo not found / USER root 找不到 passwd。
+   scratch 镜像的高频问题有四类：镜像源认证 / 构建期依赖下载 /
+   时区数据缺失 / 找不到 passwd。
    这个脚本把这类问题**一次性查全**。
 
 用法：

@@ -84,11 +84,19 @@ type ClaimResult struct {
 }
 
 type Login struct {
-	ID        string     `json:"id"`
-	Provider  string     `json:"provider"`
-	URL       string     `json:"url"`
-	State     string     `json:"state"`
-	Message   string     `json:"message,omitempty"`
+	ID       string `json:"id"`
+	Provider string `json:"provider"`
+	URL      string `json:"url"`
+	State    string `json:"state"`
+	// Message 是给操作者看的一句话（"去浏览器完成授权"之类的提示）。
+	//
+	// ⚠️ 它**不是**给机器读的字段 —— 需要结构化展示的东西（比如设备码的
+	// 用户码）要单开一个字段，别塞进这里再让前端去切字符串。
+	Message string `json:"message,omitempty"`
+	// Code 是要用户手动输入的那段码（设备码登录的用户码）。
+	//
+	// ⚠️ 它**不是**令牌，也不参与任何鉴权 —— 只是一个给人抄的短码。
+	Code      string     `json:"code,omitempty"`
 	AccountID string     `json:"accountId,omitempty"`
 	ExpiresAt int64      `json:"expiresAt"`
 	Interval  int        `json:"interval"`

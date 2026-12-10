@@ -13,17 +13,24 @@ import (
 	"github.com/aBon579/free-model-house/internal/lane"
 )
 
-// **两家上游的响应帧形翻译**。
+// **上游的响应帧形处理**。
 //
-// 请求侧已经统一了（都吃 OpenAI chat 形状），响应侧没有：
+// 请求侧在 **credit 适配器里**统一：车道交出去的是 OpenAI chat 形状的消息与工具，
+// 适配器负责把它翻成自己上游要的形状（Qoder / TRAE 就是 chat，MiniMax Code 是
+// Anthropic Messages）。
 //
-//	Qoder    每帧多一层信封，内层 `body` 才是 OpenAI chunk（**字符串**装的 JSON）
-//	TRAE     具名事件（`output`/`token_usage`/`done`/`error`），字段各家一套
+// 响应侧则分两种：
 //
-// 翻译的产物一律是**规范 OpenAI chunk**，再交给内置的 chat 解码器。
+//	Qoder        每帧多一层信封，内层 `body` 才是 OpenAI chunk（**字符串**装的 JSON）
+//	TRAE         具名事件（`output`/`token_usage`/`done`/`error`），字段各家一套
+//	MiniMax Code **本来就是 Anthropic Messages** —— 直接交给内置的 messages 解码器
+//
+// 前两者的翻译产物一律是**规范 OpenAI chunk**，再交给内置的 chat 解码器。
 // 不是为了省事：块序号、工具调用槽位、思考 token 的四种拼法、
 // usage 合并这些规则已经在内置车道上调过（带实测注释），
 // 在这里重写一遍等于开第二套会写错的实现。
+//
+// ⚠️ MiniMax Code 那一档**故意不走翻译** —— 它不需要。
 
 // stream 发一次上游请求并把响应流读成统一事件。
 func stream(ctx context.Context, p credit.Prepared, client *http.Client, emit func(lane.Chunk)) (*lane.Usage, lane.FinishReason, *lane.Error) {
@@ -33,11 +40,32 @@ func stream(ctx context.Context, p credit.Prepared, client *http.Client, emit fu
 	}
 	defer body.Close()
 
+	// ⚠️ **MiniMax Code 说的是 Anthropic Messages 协议**，不是 OpenAI chat。
+	//
+	//	这一档**不翻译** —— 内置车道已经有一套 messages 解码器
+	//	（wire="messages"），它认得 content_block_start/delta、
+	//	thinking_delta、input_json_delta 与 message_delta 的 stop_reason。
+	//	再写一份「Anthropic → OpenAI chunk」的翻译，
+	//	等于把已经调过的块序号/工具槽位/用量合并规则**再写一遍**，
+	//	两套实现只会在某次上游抖动里显出分歧。
+	if p.Wire == credit.WireMinimax {
+		return decodeMessagesStream(body, emit)
+	}
+
 	tr, err := translator(p.Wire)
 	if err != nil {
 		return nil, lane.FinishError, err
 	}
 	return translateStream(body, emit, tr)
+}
+
+// decodeMessagesStream 用内置的 Anthropic Messages 解码器读一条流。
+func decodeMessagesStream(body io.Reader, emit func(lane.Chunk)) (*lane.Usage, lane.FinishReason, *lane.Error) {
+	dec, err := lane.NewStreamDecoder("messages", emit)
+	if err != nil {
+		return nil, lane.FinishError, &lane.Error{Code: lane.CodeServer, Message: err.Error()}
+	}
+	return dec.Decode(body)
 }
 
 // translator 按帧形挑一个翻译器。

@@ -4,12 +4,14 @@ import { ArrowDown, ArrowUp, Download, ExternalLink, Gift, KeyRound, Pencil, Ref
 import { PageTitle } from '../components/Shell'
 import { Badge, Button, Card, CardBody, CardHeader, Empty, ErrorNote, Field, Input, Loading, Notice, Select, Spinner, Stat, Switch, cn } from '../components/ui'
 import { useToast } from '../components/toast'
+import { copyToClipboard } from '../lib/clipboard'
 import { creditApi, useCredit, type Account, type AccountAction, type AccountUpdate, type ActionResult, type CreditDate, type Credits, type ImportAccount, type Login, type MachineIdentity, type MachineStatus, type Model, type Provider, type ProviderId } from '../api/credit'
 
 const channels: { id: ProviderId; name: string; description: string }[] = [
   { id: 'qoder', name: 'Qoder', description: '国际版账户与资源包' },
   { id: 'qodercn', name: 'Qoder 中国版', description: '中国版账户与每日领取' },
   { id: 'trae', name: 'TRAE', description: '浏览器授权 · 支持远端 NAS' },
+  { id: 'minimax', name: 'MiniMax Code', description: '设备码授权 · 积分签到' },
 ]
 
 function message(error: unknown) {
@@ -371,6 +373,8 @@ function LoginDialog({ provider, accountId, onClose, onDone }: { provider: Provi
   const [callback, setCallback] = useState('')
   const [pollError, setPollError] = useState('')
   const [pollVersion, setPollVersion] = useState(0)
+  const [copied, setCopied] = useState(false)
+  const toast = useToast()
   const op = useOperation()
   const active = useRef<Login | null>(null)
   const mounted = useRef(true)
@@ -430,10 +434,18 @@ function LoginDialog({ provider, accountId, onClose, onDone }: { provider: Provi
       onClose()
     })
   }
+  // 复制用户码 —— 设备码登录时用户要把它抄到官方页面上。
+  async function copyUserCode(code: string) {
+    const ok = await copyToClipboard(code)
+    setCopied(ok)
+    if (ok) toast.ok('用户码已复制')
+    else toast.bad('复制失败，请手动选中复制')
+  }
   return (
     <Modal title={`${provider.name} 浏览器登录`} onClose={() => void cancel()} busy={op.busy}>
       <Notice>由你在浏览器中完成官方授权。本页只读取后台登录状态，不会读取本机桌面账户。离开本页会尝试取消尚未完成的登录。</Notice>
       {provider.id === 'trae' && <Notice tone="warn">远端 NAS：在你自己的浏览器完成 TRAE 官方登录，复制最终跳转的完整官方回调 URL，粘贴到下方。即使回调地址无法打开，也可从地址栏复制；不要让 NAS 监听服务端 localhost，也不要在这里打开回调链接。</Notice>}
+      {provider.id === 'minimax' && <Notice tone="warn">设备码登录：点下面的官方链接即可，链接里已经带好你的用户码（下面也会显示出来，若页面要求手动输入就填它）。授权完成后本页会自动收录账号 —— 远端 NAS 不需要任何回调地址，也不用粘贴什么。</Notice>}
       {!login || login.state !== 'pending' ? <>
         <Field label="登录方式"><Select value={mode} onChange={e => setMode(e.target.value)} disabled={op.busy || !provider.loginModes.length} aria-label="登录方式" className="w-full">{provider.loginModes.length ? provider.loginModes.map(value => <option key={value} value={value}>{value}</option>) : <option value="">此渠道未提供浏览器登录，请导入凭据</option>}</Select></Field>
         <Button variant="primary" disabled={op.busy || !mode} onClick={() => void op.run(async () => {
@@ -447,7 +459,9 @@ function LoginDialog({ provider, accountId, onClose, onDone }: { provider: Provi
         })}>{op.busy ? <Spinner /> : <ExternalLink size={14} />}{login ? '重新发起登录' : '生成官方登录链接'}</Button>
       </> : <>
         {loginURL(login.url) ? <a href={loginURL(login.url)} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-2 rounded-[var(--r-sm)] border border-[var(--accent-line)] px-3 py-2 font-medium text-[var(--accent)]"><ExternalLink size={14} />打开官方登录页面</a> : <ErrorNote>后台未提供有效的 HTTPS 登录链接，请取消后重试。</ErrorNote>}
+        {login.code && <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-[var(--ink-2)]"><span>用户码</span><code className="rounded-[var(--r-sm)] border border-[var(--line)] bg-[var(--surface)] px-2 py-1 font-mono text-[13px] tracking-wider text-[var(--ink)]">{login.code}</code><Button size="sm" variant="ghost" onClick={() => void copyUserCode(login.code ?? '')}>{copied ? '已复制' : '复制'}</Button></div>}
         <div className="flex items-center gap-2"><Spinner />等待官方授权 · 会话到期 {date(login.expiresAt)}</div>
+        {login.message && <div className="text-[12.5px] leading-relaxed text-[var(--ink-3)]">{login.message}</div>}
         {provider.id === 'trae' && <Field label="TRAE 官方回调 URL（敏感内容，输入已遮蔽）" hint="只提交给当前登录会话；后台负责校验回调来源和 state。">
           <SecretTextarea value={callback} onChange={setCallback} label="TRAE 官方回调 URL" disabled={op.busy} placeholder="粘贴完整回调 URL，不是登录页 URL" />
           <Button className="mt-2" disabled={op.busy || !callback.trim()} onClick={() => void op.run(async () => {
@@ -725,7 +739,7 @@ export function Credit() {
       <PageTitle title="Credit" description="管理你自己的账户、模型和额度。按渠道独立管理，不合并不同单位的余额。" actions={<><Button size="sm" onClick={() => setDialog({ kind: 'import' })}><Upload size={14} />导入</Button><Button size="sm" disabled={!accounts.length} onClick={() => setDialog({ kind: 'export' })}><Download size={14} />备份导出</Button></>} />
       <div className="space-y-4">
         <Card><CardBody className="flex flex-wrap items-center justify-between gap-5"><div className="flex flex-wrap gap-8"><Stat label="已连接账户" value={data ? accounts.length : '未知'} hint="仅显示凭据指纹" /><Stat label="已启用" value={data ? accounts.filter(a => a.enabled).length : '未知'} hint="顺序决定渠道内优先级" /><Stat label="已设自动领取" value={data ? accounts.filter(a => a.autoClaimAt).length : '未知'} hint="每个账号各一个时刻" /></div><p className="max-w-xs text-[11.5px] text-[var(--ink-3)]">自动领取在各账号的「设置」里填每日时刻（UTC+8），留空即不自动领。到点只按活动清单领取一次，失败当天不重试，也不会发送推理请求。</p></CardBody></Card>
-        <div role="tablist" aria-label="Credit 渠道" className="grid grid-cols-2 gap-2 sm:grid-cols-3">{channels.map(item => <button key={item.id} id={`credit-tab-${item.id}`} role="tab" aria-controls={`credit-panel-${providerId}`} aria-selected={providerId === item.id} tabIndex={providerId === item.id ? 0 : -1} onKeyDown={e => { if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); const step = e.key === 'ArrowRight' ? 1 : channels.length - 1; const next = channels[(channels.findIndex(c => c.id === item.id) + step) % channels.length].id; setProviderId(next); document.getElementById(`credit-tab-${next}`)?.focus() } }} onClick={() => setProviderId(item.id)} className={cn('fmh-hoverable rounded-[var(--r-md)] border p-3 text-left transition-colors', providerId === item.id ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]' : 'border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)]')}><span className="flex items-center justify-between gap-2 text-[13.5px] font-semibold">{item.name}<Badge tone={providerId === item.id ? 'accent' : 'idle'}>{data ? accounts.filter(account => account.provider === item.id).length : '—'}</Badge></span><span className="mt-1 block text-[11.5px] text-[var(--ink-3)]">{item.description}</span></button>)}</div>
+        <div role="tablist" aria-label="Credit 渠道" className="grid grid-cols-2 gap-2 sm:grid-cols-4">{channels.map(item => <button key={item.id} id={`credit-tab-${item.id}`} role="tab" aria-controls={`credit-panel-${providerId}`} aria-selected={providerId === item.id} tabIndex={providerId === item.id ? 0 : -1} onKeyDown={e => { if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); const step = e.key === 'ArrowRight' ? 1 : channels.length - 1; const next = channels[(channels.findIndex(c => c.id === item.id) + step) % channels.length].id; setProviderId(next); document.getElementById(`credit-tab-${next}`)?.focus() } }} onClick={() => setProviderId(item.id)} className={cn('fmh-hoverable rounded-[var(--r-md)] border p-3 text-left transition-colors', providerId === item.id ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]' : 'border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)]')}><span className="flex items-center justify-between gap-2 text-[13.5px] font-semibold">{item.name}<Badge tone={providerId === item.id ? 'accent' : 'idle'}>{data ? accounts.filter(account => account.provider === item.id).length : '—'}</Badge></span><span className="mt-1 block text-[11.5px] text-[var(--ink-3)]">{item.description}</span></button>)}</div>
         {query.error && <ErrorNote>账户数据读取失败：{message(query.error)}{data ? '。以下为上次加载的数据。' : ''}<Button size="sm" className="ml-2" onClick={() => void query.refetch()}>重试</Button></ErrorNote>}
         <section role="tabpanel" id={`credit-panel-${providerId}`} aria-labelledby={`credit-tab-${providerId}`} className="space-y-3">
           {needsMachine(providerId) && <Card><CardBody className="space-y-2">

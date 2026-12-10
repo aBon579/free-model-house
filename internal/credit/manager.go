@@ -138,7 +138,7 @@ func NewManager(db *store.DB, vault *store.Vault, client *http.Client) (*Manager
 	c := *client
 	c.CheckRedirect = func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }
 	m := &Manager{db: db, vault: vault, client: &c, jobs: map[string]*loginJob{}, state: state{Accounts: []storedAccount{}, LastAutoClaim: map[string]string{}}}
-	m.adapters = map[string]Adapter{"qoder": NewQoder(&c, false), "qodercn": NewQoder(&c, true), "trae": NewTrae(&c)}
+	m.adapters = map[string]Adapter{"qoder": NewQoder(&c, false), "qodercn": NewQoder(&c, true), "trae": NewTrae(&c), "minimax": NewMinimax(&c)}
 	sealed, _, found, err := db.GetSecret(stateSecret)
 	if err != nil {
 		return nil, err
@@ -333,7 +333,7 @@ func (m *Manager) Snapshot() Snapshot {
 	s := m.copyLocked()
 	m.mu.RUnlock()
 	out := Snapshot{Accounts: []Account{}, Providers: []Provider{}}
-	for _, p := range []Provider{{ID: "qoder", Name: "Qoder", LoginModes: []string{"default"}}, {ID: "qodercn", Name: "Qoder 中国版", LoginModes: []string{"default"}}, {ID: "trae", Name: "TRAE", LoginModes: []string{"default"}}} {
+	for _, p := range []Provider{{ID: "qoder", Name: "Qoder", LoginModes: []string{"default"}}, {ID: "qodercn", Name: "Qoder 中国版", LoginModes: []string{"default"}}, {ID: "trae", Name: "TRAE", LoginModes: []string{"default"}}, {ID: "minimax", Name: "MiniMax Code", LoginModes: []string{"default"}}} {
 		p.Models = []Model{}
 		seen := map[string]bool{}
 		for _, a := range s.Accounts {
@@ -523,6 +523,10 @@ func (m *Manager) add(ctx context.Context, provider, name string, c Credential, 
 	if modelErr != nil {
 		a.Error = modelErr.Error()
 	}
+	// targetID 是这次登录**要替换**的账号（"重新登录"按钮带来的）。
+	//
+	// ⚠️ 它不是身份判据，而是用户的**意图**："把那个号换掉"。
+	targetID := ""
 	m.mu.Lock()
 	if jobID != "" {
 		job := m.jobs[jobID]
@@ -530,6 +534,7 @@ func (m *Manager) add(ctx context.Context, provider, name string, c Credential, 
 			m.mu.Unlock()
 			return Account{}, errors.New("登录已取消或过期")
 		}
+		targetID = job.targetID
 		if job.targetID != "" {
 			found := false
 			for _, old := range m.state.Accounts {
@@ -550,18 +555,35 @@ func (m *Manager) add(ctx context.Context, provider, name string, c Credential, 
 	s := m.copyLocked()
 	index := -1
 	for i, old := range s.Accounts {
-		if old.Provider == provider && a.UID != "" && old.UID == a.UID {
+		if old.Provider != provider {
+			continue
+		}
+		// ① 同一个身份（provider + uid）⇒ 同一个账号。
+		if a.UID != "" && old.UID == a.UID {
 			index = i
-			a.ID = old.ID
-			a.Enabled = old.Enabled
-			a.DisabledModels = old.DisabledModels
-			a.Effort = old.Effort
-			a.MaxMode = old.MaxMode
-			a.Revision = old.Revision + 1
-			if modelErr != nil {
-				a.Models = old.Models
-			}
 			break
+		}
+		// ② 用户明确点名要换掉的那个账号 —— 即使这次登录拿不出稳定的 uid。
+		//
+		// ⚠️ **这条是必需的**：不是所有上游都会回传用户标识
+		// （MiniMax Code 的访问令牌实测不是 JWT，解不出 uid）。
+		// 拿不到 uid 时 ① 永远不命中，于是"重新登录"会**新增**一个账号，
+		// 而旧的那个还留在池子里 —— 用户看到的是"我的号怎么变成两个了"。
+		if targetID != "" && old.ID == targetID {
+			index = i
+			break
+		}
+	}
+	if index >= 0 {
+		old := s.Accounts[index]
+		a.ID = old.ID
+		a.Enabled = old.Enabled
+		a.DisabledModels = old.DisabledModels
+		a.Effort = old.Effort
+		a.MaxMode = old.MaxMode
+		a.Revision = old.Revision + 1
+		if modelErr != nil {
+			a.Models = old.Models
 		}
 	}
 	if index < 0 {

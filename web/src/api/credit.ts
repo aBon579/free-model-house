@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 
-export type ProviderId = 'qoder' | 'qodercn' | 'trae'
+export type ProviderId = 'qoder' | 'qodercn' | 'trae' | 'minimax'
 export type CreditDate = number | string
 
 export interface Model {
@@ -85,6 +85,8 @@ export interface Login {
   url: string
   state: 'pending' | 'success' | 'error' | 'cancelled'
   message?: string
+  // 要用户手动输入的那段码（设备码登录的用户码）。不是令牌。
+  code?: string
   accountId?: string
   expiresAt: CreditDate
   interval: number
