@@ -648,6 +648,37 @@ body {
   background: var(--lamp-off);
 }
 
+/* ⚠️ **小票** —— 首页右下角那块运行信息板。
+   上下各有一排半圆齿孔，像从打印纸上撕下来的一条。 */
+.fmh-ticket {
+  position: relative;
+  /* 齿孔：用 repeating-linear-gradient 切出半圆缺口。
+     上下各一条，中间的实心部分就是票面。 */
+  --notch: 7px;
+}
+.fmh-ticket::before,
+.fmh-ticket::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: var(--notch);
+  background:
+    radial-gradient(circle at 50% 0, transparent 0, transparent 0) ,
+    repeating-linear-gradient(
+      90deg,
+      transparent 0 8px,
+      var(--surface-2) 8px 16px
+    );
+  pointer-events: none;
+}
+.fmh-ticket::before {
+  top: calc(var(--notch) / -2);
+}
+.fmh-ticket::after {
+  bottom: calc(var(--notch) / -2);
+}
+
 /* ⚠️ **加载中的旋转** —— 让"正在做"看得见。 */
 @keyframes fmh-spin {
   to {

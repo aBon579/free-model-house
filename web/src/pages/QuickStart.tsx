@@ -3,6 +3,7 @@ import { Check, Copy, X } from 'lucide-react'
 import { PageTitle } from '../components/Shell'
 import { Card, CardBody, CardHeader, Badge, Button, cn } from '../components/ui'
 import { CopyField } from '../components/common'
+import { RuntimeTicket } from '../components/RuntimeTicket'
 import { copyToClipboard } from '../lib/clipboard'
 import { CREDIT_LOGOS, CREDIT_LOGO_BADGE } from '../lib/creditLogos'
 import { useKeys, useRefreshBalances, useStatus } from '../api/client'
@@ -137,6 +138,15 @@ export function QuickStart() {
 
   const activeTarget = targets.find((t) => t.key === active) ?? targets[0]
   const snippet = activeTarget.snippet(baseURL, lanKey)
+
+  // ⚠️ **条形码内容** —— "这台机器是谁、在哪、什么版本"。
+  //
+  //	扫出来能直接对上号：贴到设备标签上，看到条码就知道是哪个网关。
+  //	只放机器能读的东西（地址 + 版本），不放凭据。
+  const ticketValue = useMemo(
+    () => `${origin.replace(/^https?:\/\//, '')} v${status?.version ?? '?'}`,
+    [origin, status?.version],
+  )
 
   return (
     <>
@@ -328,7 +338,9 @@ export function QuickStart() {
         </div>
 
         {/* 侧栏：状态速览 */}
-        <div className="space-y-4">
+        {/* ⚠️ **flex column** —— 小票用 mt-auto 沉到最底，
+            两栏的下沿（积分额度 vs 小票）就对齐了。 */}
+        <div className="flex flex-col gap-4">
           <Card>
             <CardHeader title="现在有什么" />
             <CardBody className="space-y-3">
@@ -410,6 +422,20 @@ export function QuickStart() {
               </div>
             </CardBody>
           </Card>
+
+          {/* ⚠️ **运行信息小票** —— 没有标题，是一块贴在状态板上的小票。
+              条形码装的是"这台机器是谁、在哪、什么版本"，
+              扫出来能对上号（贴到设备标签上用）。
+              ⚠️ **mt-auto** —— 沉到右栏最底，与左栏「积分额度」下沿对齐。 */}
+          <RuntimeTicket
+            className="mt-auto"
+            startedAt={status?.startedAt}
+            egressIp={status?.egress?.ip}
+            egressCountry={status?.egress?.country}
+            totalRequests={status?.usage?.requests}
+            lastProbeAt={status?.lastProbeAt}
+            barcodeValue={ticketValue}
+          />
         </div>
       </div>
     </>

@@ -166,6 +166,15 @@ export interface StatusResponse {
   /** 车道开关（哪条车道开不开）。 */
   laneSwitches?: Record<string, boolean>
   /**
+   * **进程启动时刻**（epoch ms）—— 运行时长从这儿起算，重启归零。
+   */
+  startedAt?: number
+  /**
+   * **上次探测的时刻**（epoch ms）—— 精确到秒显示。
+   * 没有探测过就没有这个字段。
+   */
+  lastProbeAt?: number
+  /**
    * 各渠道的今日消耗与剩余积分。
    *
    * ⚠️ **只统计启用车道的模型**（modelCount / availableModels）——

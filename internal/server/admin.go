@@ -33,6 +33,12 @@ type Admin struct {
 	catalog *lane.Catalog
 	db      *store.DB
 	vault   *store.Vault
+	// startedAt 是**进程启动**的时刻（epoch ms）。
+	//
+	// ⚠️ **运行时长从这儿起算** —— 重启就归零。
+	//   它回答的是"这次运行了多久"，不是"这套东西装了多久"
+	//   （后者要存在数据库里）。
+	startedAt int64
 	// onConfigChanged 配置变更后的回调（重新拉清单等）。
 	onConfigChanged func()
 	// prober 是探测调度器（手动探测用）。
@@ -148,11 +154,12 @@ func (a *Admin) SetThrottle(b *lane.Book) { a.throttle = b }
 // NewAdmin 建一个管理面。
 func NewAdmin(keys *Keys, lanes *lane.Registry, catalog *lane.Catalog, db *store.DB, vault *store.Vault) *Admin {
 	return &Admin{
-		keys:    keys,
-		lanes:   lanes,
-		catalog: catalog,
-		db:      db,
-		vault:   vault,
+		keys:      keys,
+		lanes:     lanes,
+		catalog:   catalog,
+		db:        db,
+		vault:     vault,
+		startedAt: time.Now().UnixMilli(),
 	}
 }
 
@@ -488,6 +495,15 @@ func (a *Admin) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"usage":           total,
 		// ⚠️ **必须改密码** —— 前端要弹"设置新密码"。
 		"mustChangePassword": a.mustChangePassword(r),
+		// ⚠️ **进程启动时刻** —— 首页"运行时长"从这儿起算（重启归零）。
+		"startedAt": a.startedAt,
+	}
+	// ⚠️ **上次探测时间** —— 精确到秒（前端显示 HH:MM:SS）。
+	//   取调度器的"最后一轮完成时刻"，没有探测过就留空。
+	if a.prober != nil {
+		if at := a.prober.Progress().LastRunAt; at > 0 {
+			out["lastProbeAt"] = at
+		}
 	}
 	// ⚠️ **各渠道的今日消耗与剩余积分** —— 首页卡片用。
 	//   只读内存快照，不发上游请求。
