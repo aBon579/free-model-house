@@ -224,18 +224,17 @@ export function QuickStart() {
               ) : null}
             </CardBody>
           </Card>
-        </div>
 
-        {/* 侧栏：状态速览 */}
-        <div className="space-y-4">
-          {/* ⚠️ **各渠道的今日消耗与剩余积分** ——
-              花的是用户自己的额度，所以"今天花了多少、还剩多少"
-              是最该一眼看到的东西。
-              ⚠️ **单位不合并** —— 不同渠道的「1,000」不是一种东西，
+          {/* ③ 积分额度 ——
+              放在左栏「选工具」下方，与它同宽。
+              ⚠️ **不合并单位** —— 不同渠道的「1,000」不是一种东西，
               所以每渠道一行，不做跨渠道汇总。 */}
           {status?.creditDaily && status.creditDaily.length > 0 ? (
             <Card>
-              <CardHeader title="自有额度" description="今天花了多少、还剩多少。" />
+              <CardHeader
+                title="③ 积分额度"
+                description="今天花了多少、还剩多少。"
+              />
               <CardBody className="space-y-2.5">
                 {status.creditDaily.map((c) => (
                   <div key={c.provider} className="text-[12.5px]">
@@ -264,7 +263,10 @@ export function QuickStart() {
               </CardBody>
             </Card>
           ) : null}
+        </div>
 
+        {/* 侧栏：状态速览 */}
+        <div className="space-y-4">
           <Card>
             <CardHeader title="现在有什么" />
             <CardBody className="space-y-3">
