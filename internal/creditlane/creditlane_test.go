@@ -661,23 +661,56 @@ func TestTraeModelCooldownDoesNotBlockManualSwitch(t *testing.T) {
 	}
 }
 
-func TestTraeAccountQuotaStillBlocksEveryModel(t *testing.T) {
+func TestSoloAccountQuotaCoolsOnlyTheModel(t *testing.T) {
+	// 单账号渠道的"账号级冷却"没有轮换目标 —— 等于把渠道整个关掉，
+	// 用户手动切换到同账号其他模型也会被秒拒（自伤）。降级为模型级：
+	// 出事的模型凉，其他模型照常可用。错误语义本身仍是账号级，
+	// 路由器照样按可切换处理，只是不惩罚无关模型。
 	a := account("t1", "trae", "previous")
 	a.Models = append(a.Models, credit.Model{ID: "glm-5.3-flash", Name: "GLM-5.3-Flash", ContextWindow: 1000})
 	quota := "event: error\n" + `data:{"code":4008,"message":"额度用尽"}` + "\n\n"
-	srv := upstream(t, sseHandler(quota))
+	ok := "event: output\n" + `data:{"response":"通了"}` + "\n\n" + "event: done\n" + "data:{}\n\n"
+	srv := upstream(t, sseHandler(quota), sseHandler(ok))
 	l, f := laneFor(srv.URL, "trae", a)
 
 	_, _, uerr := l.Do(context.Background(), turnFor("trae/previous"), nil)
 	if uerr == nil || uerr.Code != lane.CodeQuota || uerr.ScopeOf() != lane.ScopeAccount {
-		t.Fatalf("账号额度拒绝应为账号级错误：%+v", uerr)
+		t.Fatalf("额度拒绝的错误语义应保持账号级：%+v", uerr)
 	}
-	_, _, uerr = l.Do(context.Background(), turnFor("trae/glm-5.3-flash"), nil)
-	if uerr == nil || uerr.Code != lane.CodeQuota || uerr.ScopeOf() != lane.ScopeAccount {
-		t.Fatalf("账号级冷却应阻断其他模型：%+v", uerr)
+	stored := f.Snapshot().Accounts[0]
+	if stored.CooldownUntil != 0 || stored.ModelCooldowns["previous"] <= time.Now().UnixMilli() {
+		t.Fatalf("单账号只应冷却出事的模型：%+v", stored)
 	}
-	if f.tried() != "t1" {
-		t.Fatalf("账号冷却期间不应再次打上游：%q", f.tried())
+
+	var got seen
+	_, _, uerr = l.Do(context.Background(), turnFor("trae/glm-5.3-flash"), got.emit)
+	if uerr != nil {
+		t.Fatalf("手动切换到其他模型不应被连坐：%v", uerr)
+	}
+	if got.text != "通了" {
+		t.Errorf("text = %q", got.text)
+	}
+}
+
+func TestMultiAccountQuotaStillCoolsAccountWide(t *testing.T) {
+	// 有第二个账号可换时，账号级冷却照旧 —— 轮换杠杆存在，冷却才有意义：
+	// a1 被整个冷却，请求轮到 a2 成功。
+	// billingFrame 是额度类业务码（4008）→ failureFrom 判为 ScopeAccount，
+	// 这才是"账号级冷却"的真实来源；通用 429 是渠道级，本来就只凉模型。
+	srv := upstream(t, sseHandler(billingFrame()), sseHandler(textFrame("通了")+stopFrame()))
+	l, f := laneFor(srv.URL, "qoder", account("a1", "qoder", "m"), account("a2", "qoder", "m"))
+
+	var got seen
+	_, _, uerr := l.Do(context.Background(), turnFor("qoder/m"), got.emit)
+	if uerr != nil {
+		t.Fatalf("Do: %v", uerr)
+	}
+	if f.tried() != "a1,a2" {
+		t.Fatalf("tried = %q, want a1 再 a2", f.tried())
+	}
+	stored := f.Snapshot().Accounts[0]
+	if stored.CooldownUntil <= time.Now().UnixMilli() {
+		t.Fatalf("多账号渠道的额度拒绝应保持账号级冷却：%+v", stored)
 	}
 }
 

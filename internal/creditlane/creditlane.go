@@ -250,6 +250,11 @@ func (l *Lane) Do(ctx context.Context, turn *lane.Turn, emit func(lane.Chunk)) (
 	if len(cands) == 0 {
 		return nil, lane.FinishError, l.noCandidate(provider, model)
 	}
+	// 账号级冷却只有在"还有第二个账号可以轮换"时才有意义 ——
+	// 单账号渠道把整个账号冷却，等于把渠道整个关掉，
+	// 而轮换杠杆根本不存在，纯属自伤（用户切到同账号的其他模型也会被秒拒）。
+	// 这种情况降级为只冷却出事的模型。
+	rotateTarget := len(cands) > 1
 
 	// ⚠️ 两家上游的请求体**都吃 OpenAI chat 形状**。所以这里统一用 ChatWireTurn，
 	//   不能按 wire 名去拼两套消息 —— 那样只会多一套会写错的地方。
@@ -273,7 +278,7 @@ func (l *Lane) Do(ctx context.Context, turn *lane.Turn, emit func(lane.Chunk)) (
 		prepared, err := l.backend.Prepare(ctx, a.ID, in)
 		if err != nil {
 			lastErr = localError(err)
-			l.backend.RecordFailure(a.ID, model, err, coolLocal, lastErr.ScopeOf() == lane.ScopeAccount)
+			l.backend.RecordFailure(a.ID, model, err, coolLocal, lastErr.ScopeOf() == lane.ScopeAccount && rotateTarget)
 			continue
 		}
 		usage, finish, uerr := stream(ctx, prepared, l.backend.HTTPClient(), sink)
@@ -289,7 +294,7 @@ func (l *Lane) Do(ctx context.Context, turn *lane.Turn, emit func(lane.Chunk)) (
 			// 已经发过内容 → 只能带着这个结论收尾，不许重放。
 			return usage, lane.FinishError, uerr
 		}
-		l.backend.RecordFailure(a.ID, model, uerr, cooldownOf(uerr), uerr.ScopeOf() == lane.ScopeAccount)
+		l.backend.RecordFailure(a.ID, model, uerr, cooldownOf(uerr), uerr.ScopeOf() == lane.ScopeAccount && rotateTarget)
 		if !rotatable(uerr) {
 			// 换账号还会撞同一个拒绝 —— 别把整池账号挨个试一遍。
 			break
