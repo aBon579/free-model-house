@@ -122,6 +122,13 @@ type Error struct {
 	//
 	// ⚠️ 这是"这个模型是不是免费的"的**权威信号**（见 freeverify.go）。
 	MissingAPIKey bool
+	// ContextExceeded 表示上游拒绝的原因是**上下文窗口超限**。
+	//
+	// ⚠️ 它在语义上仍是"请求自身的错"（重放给同样小的模型还会超），
+	//   但**换一个窗口更大的模型恰恰是唯一有效解**。
+	//   路由器据此做一次定向重试（见 Router.Complete 的 context 定向回落），
+	//   而不是像其他 request-scope 错误那样直接报错收场。
+	ContextExceeded bool
 	// Body 是上游的原始错误体（已脱敏），仅用于诊断。
 	Body string
 }
@@ -382,6 +389,9 @@ func ClassifyFailure(status int, payload string, retryAfterSec int) *Error {
 		// 换个模型也一样超 —— 除非那个模型窗口更大，
 		// 但那是"候选过滤"的职责，不是"重试"的职责。
 		e.Code = CodeClient
+		// ⚠️ 打上专门标记 —— 路由器看到它会把请求**定向**发给
+		//   窗口足够的候选（一次），而不是直接报错收场。
+		e.ContextExceeded = true
 
 	case credentialRe.MatchString(payload) || status == http.StatusUnauthorized || status == http.StatusForbidden:
 		e.Code = CodeCredential

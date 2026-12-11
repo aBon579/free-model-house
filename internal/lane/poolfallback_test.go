@@ -268,10 +268,10 @@ func TestAutoSwitchStopsAtMaxFailover(t *testing.T) {
 	if uerr == nil {
 		t.Fatal("该失败")
 	}
-	// ⚠️ **不该**试完 20 个 —— 上限是 6。
+	// ⚠️ **不该**试完全部 20 个 —— 总上限 maxFailover + 每车道 2 个候选。
 	total := len(zen.called()) + len(kilo.called())
-	if total > 6 {
-		t.Fatalf("试了 %d 个候选，超出上限 6: zen=%v kilo=%v", total, zen.called(), kilo.called())
+	if total > router.maxFailover {
+		t.Fatalf("试了 %d 个候选，超出上限 %d: zen=%v kilo=%v", total, router.maxFailover, zen.called(), kilo.called())
 	}
 	if total < 2 {
 		t.Fatalf("该试了不止一个，实际 %d", total)
@@ -285,9 +285,10 @@ func TestAutoSwitchStopsAtMaxFailover(t *testing.T) {
 //	zen 的 "Free usage limit reached" 是**整个账号**的配额，
 //	同车道的其他模型**一样**会被拒。
 //
-//	不处理的话，候选链会把 6 次尝试（maxFailover）
-//	**全部烧在 zen 上** —— 结果就是"开着自动跨模型调用，
-//	却永远轮不到 Kilo"。
+//	旧实现靠 isAccountQuota 的文案匹配来决定跳不跳 —— 上游改个措辞，
+//	候选链就会把全部尝试**烧在同一条车道上**（结果就是"开着自动
+//	跨模型调用，却永远轮不到 Kilo"）。
+//	现在是**结构性规则**：同车道 2 个候选失败就整段跳过，与文案无关。
 func TestAutoSwitchOnAccountQuotaSkipsToOtherKeylessLane(t *testing.T) {
 	router, zen, kilo, _ := newPoolRouter(t, true)
 
@@ -337,35 +338,8 @@ func TestAutoSwitchOnModelQuotaStaysInLane(t *testing.T) {
 
 	router.Complete(context.Background(), poolTurn(), func(Chunk) {}, func() bool { return false })
 
-	// ⚠️ 同车道的其他模型**该继续试**。
+	// ⚠️ 同车道的其他模型**该继续试** —— 结构性上限是每车道 2 个候选。
 	if len(zen.called()) < 2 {
 		t.Fatalf("模型级配额该试完同车道，实际 %v", zen.called())
-	}
-}
-
-// TestIsAccountQuota 验证**账号级配额**的判据。
-func TestIsAccountQuota(t *testing.T) {
-	account := []string{
-		"Free usage limit reached. Subscribe to OpenCode Go to keep going",
-		"Your usage limit reached for today",
-		"Daily limit reached",
-		"quota exhausted",
-		"Too Many Requests",
-	}
-	for _, m := range account {
-		if !isAccountQuota(m) {
-			t.Fatalf("该认成账号级配额: %q", m)
-		}
-	}
-
-	model := []string{
-		"This model has no quota remaining",
-		"model not available in your country",
-		"",
-	}
-	for _, m := range model {
-		if isAccountQuota(m) {
-			t.Fatalf("不该认成账号级配额: %q", m)
-		}
 	}
 }

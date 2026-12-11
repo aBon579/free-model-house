@@ -31,6 +31,10 @@ type Router struct {
 	throttle *Book
 	// maxFailover 是最多换几个候选。
 	maxFailover int
+	// maxPerLaneCandidates 是**同一条车道**最多试几个候选。
+	//
+	// ⚠️ credit 车道按**渠道**计（同一渠道的额度与风控是账号级的）。
+	maxPerLaneCandidates int
 	// quotaBudgetMS 是"配额类拒绝"的总重试预算。
 	//
 	// ⚠️ 按**失败类别**分配预算，不是一个全局预算。
@@ -84,7 +88,14 @@ func NewRouter(catalog *Catalog, lanes *Registry, throttle *Book) *Router {
 		catalog:          catalog,
 		lanes:            lanes,
 		throttle:         throttle,
-		maxFailover:      6,
+		maxFailover:      8,
+		// ⚠️ **同一条车道最多试几个候选**（credit 按渠道计）。
+		//   这是替代旧文案猜测（isAccountQuota）的**结构性规则**：
+		//   同一条车道连着 2 个候选都失败，剩下的候选大概率拿到同一个
+		//   判决 —— 数到上限就整段跳过，不再依赖上游错误文案能否匹配。
+		//   实测踩过的坑：zen 的账号级 429 文案换个措辞，
+		//   6 次尝试就全烧在一条车道上，Kilo 从头到尾没被试过。
+		maxPerLaneCandidates: 2,
 		quotaBudgetMS:    40_000,
 		slowBudgetMS:     210_000,
 		allowModelSwitch: false,
@@ -237,6 +248,13 @@ func less(a, b candidateScore) bool {
 //
 // ⚠️ 请求的模型**永远排第一** —— 故障转移只在它"拒绝且尚未吐字"时启用。
 func (r *Router) BuildCandidates(requestedLane, requestedModel string, needs Needs) []candidate {
+	return r.buildCandidates(requestedLane, requestedModel, needs, nil)
+}
+
+// buildCandidates 构造候选链；notes 非 nil 时收集**决策备注**
+// （计划槽位为什么被跳过、计划列表是否生效等）—— 调用方把它们
+// 拼进解码日志，否则"计划列表不生效"永远只能靠猜。
+func (r *Router) buildCandidates(requestedLane, requestedModel string, needs Needs, notes *[]string) []candidate {
 	models := r.catalog.Models()
 
 	// 解析请求的模型。
@@ -336,7 +354,7 @@ func (r *Router) BuildCandidates(requestedLane, requestedModel string, needs Nee
 		// ⚠️ **计划性调用列表优先** —— 要它**自己的开关**也开着才算数；
 		//   三个槽位按优先级排在池子前面，都不可用时保持原有顺序（即"回落到原规则"）。
 		if r.planEnabled() {
-			out = r.orderPlanModels(out)
+			out = r.orderPlanModels(out, notes)
 		}
 	}
 
@@ -537,7 +555,7 @@ func orderCreditPool(cands []candidate, upstream string) []candidate {
 // ⚠️ 三个槽位都不在候选链里（或都不可用）→ **原样返回**，
 //
 //	落回原有模型池顺序。这保证"计划列表"永远不会把池子缩成空。
-func (r *Router) orderPlanModels(cands []candidate) []candidate {
+func (r *Router) orderPlanModels(cands []candidate, notes *[]string) []candidate {
 	plan := r.planModelList()
 	if len(plan) == 0 || len(cands) < 2 {
 		return cands
@@ -548,17 +566,31 @@ func (r *Router) orderPlanModels(cands []candidate) []candidate {
 	}
 	planned := make([]candidate, 0, len(plan))
 	used := map[string]bool{}
-	for _, full := range plan {
+	for i, full := range plan {
 		c, ok := byFull[full]
-		if !ok || used[c.Full] || !r.planCandidateUsable(c) {
+		if !ok {
+			// ⚠️ 槽位 id 不在目录里 —— 多半是模型被上游下架了。
+			//   旧逻辑静默跳过，用户只会觉得"计划列表不生效"。
+			note(notes, fmt.Sprintf("计划槽位%d %s 跳过：不在模型目录（可能已下架）", i+1, full))
+			continue
+		}
+		if used[c.Full] {
+			continue
+		}
+		if ok, why := r.planCandidateUsable(c); !ok {
+			note(notes, fmt.Sprintf("计划槽位%d %s 跳过：%s", i+1, full, why))
 			continue
 		}
 		used[c.Full] = true
 		planned = append(planned, c)
 	}
 	if len(planned) == 0 {
+		// ⚠️ 三个槽位都不在候选链里（或都不可用）→ **原样返回**，
+		//	落回原有模型池顺序。这保证"计划列表"永远不会把池子缩成空。
+		note(notes, "计划列表的槽位全部不可用 —— 按车道优先级回落")
 		return cands
 	}
+	note(notes, fmt.Sprintf("计划列表生效（%d 个槽位按优先级回落）", len(planned)))
 	out := make([]candidate, 0, len(cands))
 	out = append(out, planned...)
 	for _, c := range cands {
@@ -569,28 +601,36 @@ func (r *Router) orderPlanModels(cands []candidate) []candidate {
 	return out
 }
 
-// planCandidateUsable 报告一个计划槽位的模型当前可不可用。
-func (r *Router) planCandidateUsable(c candidate) bool {
+// note 往决策备注里记一笔；notes 为 nil 时是空操作。
+func note(notes *[]string, msg string) {
+	if notes != nil {
+		*notes = append(*notes, msg)
+	}
+}
+
+// planCandidateUsable 报告一个计划槽位的模型当前可不可用；
+// 不可用时给出**为什么**（给日志）。
+func (r *Router) planCandidateUsable(c candidate) (bool, string) {
 	// ① 车道就绪。
 	if r.lanes != nil {
 		if l, ok := r.lanes.Get(c.Lane); ok && !l.Ready() {
-			return false
+			return false, "车道未就绪"
 		}
 	}
 	// ② 限流账本冷却中。
 	if r.throttle != nil && r.throttle.Throttled(c.Full) {
-		return false
+		return false, "限流冷却中"
 	}
 	// ③ 新鲜的负面探测结论。
 	if p := r.catalog.Probe(c.Full); p.Fresh(ProbeTTL) {
 		switch p.State {
 		case StateAvailable, StateUnknown:
-			return true
+			return true, ""
 		default:
-			return false
+			return false, "探测结论 " + string(p.State)
 		}
 	}
-	return true
+	return true, ""
 }
 
 // sleepCtx 等一段时间，但**能被 ctx 取消**。
@@ -810,7 +850,10 @@ type AttemptFailure struct {
 // （思考不算，文本与工具调用算）。
 func (r *Router) Complete(ctx context.Context, turn *Turn, emit func(Chunk), committed func() bool) (*TurnResult, *Error) {
 	needs := SummarizeNeeds(turn.Messages, len(turn.Tools) > 0)
-	cands := r.BuildCandidates(turn.Lane, turn.Model, needs)
+	// notes 收集这一次请求的**回落决策备注**（计划槽位跳过原因、车道跳过等）
+	// —— 解码行是排障的唯一入口，"跳过了什么、为什么"必须直接可见。
+	candNotes := []string{}
+	cands := r.buildCandidates(turn.Lane, turn.Model, needs, &candNotes)
 
 	// ⚠️ **请求原本要的车道** —— 判断"要不要换"的基准。
 	//   必须与 `BuildCandidates` 用**同一个解析**，
@@ -833,6 +876,20 @@ func (r *Router) Complete(ctx context.Context, turn *Turn, emit func(Chunk), com
 		}
 	}
 	result := &TurnResult{Attempts: 0, Resolution: resolution}
+	// 把候选构造阶段的备注（计划列表相关）并进解码行；
+	// 运行期后续用 addNote 继续追加。
+	if len(candNotes) > 0 {
+		result.Resolution = resolution + "；" + strings.Join(candNotes, "；")
+	}
+	// addNote 追加一条运行期决策备注并同步进解码行。
+	addNote := func(msg string) {
+		candNotes = append(candNotes, msg)
+		result.Resolution = result.Resolution + "；" + msg
+	}
+
+	// ⚠️ **每条车道（credit 按渠道）已尝试的候选数**。
+	//   计候选不记物理尝试 —— 同一个模型的重试抖动不加号。
+	laneTries := map[string]int{}
 
 	// ⚠️ 每一次物理尝试都要留证据（成功 / 失败都记）。
 	noteAttempt := func(c *candidate, e *Error) {
@@ -1018,6 +1075,59 @@ func (r *Router) Complete(ctx context.Context, turn *Turn, emit func(Chunk), com
 			uerr = rerr
 		}
 
+		// ⚠️ **上下文超限的定向回落** ——
+		//
+		//	上游说"装不下"：换同样小的模型救不了，但**换一个窗口更大的
+		//	模型恰恰是唯一有效解**。旧逻辑把它归入"请求自身的错"直接报错，
+		//	把解拱手让给客户端 —— 客户端只能自己去切模型（Trae 的
+		//	compaction 401 就发生在那一步）。
+		//
+		//	这里从候选链里挑一个**窗口 ≥ promptTokens** 的候选（严格口径，
+		//	不带 1.5× headroom —— 都超限了就别再留余量把能装的滤掉）
+		//	定向试**一次**；再失败就保留原始超限错误（那才是根因），
+		//	不把候选链烧一遍。
+		if uerr.ContextExceeded && needs.PromptTokens > 0 && (committed == nil || !committed()) {
+			refugeDone := false
+			for j := range cands {
+				ref := &cands[j]
+				if ref.tried || ref.Info.ContextWindow <= 0 || ref.Info.ContextWindow < needs.PromptTokens {
+					continue
+				}
+				rl, ok := r.lanes.Get(ref.Lane)
+				if !ok || !rl.Ready() {
+					continue
+				}
+				ref.tried = true
+				refugeDone = true
+				refAttempt := *turn
+				refAttempt.Lane = ref.Lane
+				refAttempt.Model = ref.Model
+				refAttempt.Seed = turn.Seed + "\x00" + ref.Lane
+				result.Attempts++
+				usage, finish, rerr := rl.Do(ctx, &refAttempt, emit)
+				noteAttempt(ref, rerr)
+				if rerr == nil {
+					result.Usage = usage
+					result.Finish = finish
+					result.Lane = ref.Lane
+					result.Model = ref.Full
+					if r.throttle != nil {
+						r.throttle.MarkOK(ref.Full)
+					}
+					if r.catalog != nil {
+						r.catalog.NoteEvidence(ref.Full)
+					}
+					addNote(fmt.Sprintf("上下文超限 —— 定向回落到窗口足够的 %s", ref.Full))
+					return result, nil
+				}
+				addNote(fmt.Sprintf("上下文超限 —— 定向候选 %s 也失败（%s），保留超限错误", ref.Full, rerr.Code))
+				break
+			}
+			if !refugeDone {
+				addNote("上下文超限且候选链里没有窗口足够的模型")
+			}
+		}
+
 		// 不可切换 → 立即返回。
 		if !uerr.Switchable() {
 			result.Lane, result.Model = cand.Lane, cand.Full
@@ -1031,32 +1141,33 @@ func (r *Router) Complete(ctx context.Context, turn *Turn, emit func(Chunk), com
 				r.throttle.MarkThrottled(cand.Full, uerr.RetryAfterSec)
 			}
 			quotaBudgetUsed = elapsed
-			// ⚠️ **账号级配额** → 同车道的其他模型**也一样**会被拒。
-			//
-			//	OpenCode Zen 的 "Free usage limit reached" 是
-			//	**整个账号**的配额，不是某一个模型的。
-			//
-			//	不跳过的话，候选链会把 6 次尝试（maxFailover）
-			//	**全部烧在同一条车道上** ——
-			//	结果就是"开着自动跨模型调用，却永远轮不到 Kilo"。
-			//
-			//	这正是实测踩到的：zen 配额耗尽 → 429 → 6 次都是 429
-			//	→ 尝试预算耗尽 → 返回 429，**根本没试过 Kilo**。
-			//
-			// ⚠️ 但**模型级**配额（"这个模型没额度了"）
-			//   **不能**跳车道 —— 那会让同车道的其他模型白白受牵连。
-			if isAccountQuota(uerr.Message) {
-				skipRestOfLane(cands, i, cand)
-			}
 		case CodeServer, CodeTimeout, CodeTransport, CodeReset, CodeEmpty, CodeUnknown:
 			slowBudgetUsed = elapsed
 		case CodeFreeTier, CodeAbuseBlocked:
-			// 车道级不可用 —— 换车道有意义。
-			//
-			// ⚠️ 但**同一车道内**换模型没用：
-			// 闸门/风控对所有模型一视同仁，
-			// 所以要把同车道的其余候选也跳过。
+			// 车道级闸门/风控对所有模型一视同仁 —— 一个样本就够下结论，
+			// 同车道内换模型没用，其余候选直接跳过。
 			skipRestOfLane(cands, i, cand)
+			addNote(fmt.Sprintf("车道 %s 被闸门/风控整体拒绝，跳过其余候选", cand.Lane))
+		}
+
+		// ⚠️ **结构性跳车道** —— 同一条车道（credit 按渠道）连着
+		//   `maxPerLaneCandidates` 个候选都失败，剩下的候选大概率拿到
+		//   同一个判决。这里**数次数**，不再猜上游错误文案：
+		//   旧的 `isAccountQuota` 靠 6 个硬编码字符串匹配消息，
+		//   上游改个措辞回落就断（实测踩过：zen 6 次 429 全烧在
+		//   一条车道上，Kilo 从头到尾没被试过）。
+		laneKey := cand.Lane
+		if cand.Lane == CreditLaneID {
+			laneKey = CreditLaneID + "/" + creditProvider(cand.Model)
+		}
+		laneTries[laneKey]++
+		if laneTries[laneKey] >= r.maxPerLaneCandidates {
+			skipRestOfLane(cands, i, cand)
+			if cand.Lane == CreditLaneID {
+				addNote(fmt.Sprintf("credit 渠道 %s 连续 %d 个候选失败，跳过该渠道其余候选", creditProvider(cand.Model), laneTries[laneKey]))
+			} else {
+				addNote(fmt.Sprintf("车道 %s 连续 %d 个候选失败，跳过其余候选", cand.Lane, laneTries[laneKey]))
+			}
 		}
 
 		// ⚠️ 许可检查在**尝试之前**做了
@@ -1133,38 +1244,6 @@ func (r *Router) Complete(ctx context.Context, turn *Turn, emit func(Chunk), com
 		final.Message += "（credit 模型只回落到其他渠道的同名模型，再退到其他渠道的其他模型；不会借用免密车道）"
 	}
 	return result, final
-}
-
-// isAccountQuota 报告这个配额错误是不是**账号级**的。
-//
-// ⚠️ **为什么要分两种** ——
-//
-//	账号级（"Free usage limit reached"）：
-//	  配额是**整个账号**共享的，同车道的其他模型**一样**会被拒。
-//	  → 跳过同车道，直接去另一条免密车道。
-//
-//	模型级（"This model has no quota" 之类）：
-//	  只有**这一个模型**没额度，同车道的其他模型还好着。
-//	  → **不能**跳车道，否则白白浪费一堆可用模型。
-//
-// ⚠️ 判据用**消息文本** —— 上游没给结构化的错误码，
-//
-//	只能认字。匹配不到就当成**模型级**（保守：不跳车道）。
-func isAccountQuota(msg string) bool {
-	m := strings.ToLower(msg)
-	for _, needle := range []string{
-		"free usage limit reached",
-		"usage limit reached",
-		"daily limit reached",
-		"monthly limit reached",
-		"quota exhausted",
-		"too many requests",
-	} {
-		if strings.Contains(m, needle) {
-			return true
-		}
-	}
-	return false
 }
 
 // skipLane 把同车道的其余候选标记为已试。

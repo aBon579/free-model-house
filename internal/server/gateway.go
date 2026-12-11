@@ -139,6 +139,13 @@ func (g *Gateway) handle(next http.HandlerFunc) http.HandlerFunc {
 			}
 		}
 		if presented == "" {
+			// ⚠️ 401 曾经**完全无痕** —— 排障时无法区分
+			//   "客户端根本没带 Key"和"带了但不匹配/已停用"。
+			//   这里留一条痕迹，**不回显 Key 全文**（只给指纹）。
+			if g.log != nil {
+				g.log.Log(loghub.CategoryRequest, "401 拒绝 %s：%s",
+					r.URL.Path, credentialSummary(r))
+			}
 			writeOpenAIError(w, http.StatusUnauthorized, "invalid_request_error", "missing or invalid API key")
 			return
 		}
@@ -173,6 +180,19 @@ func (g *Gateway) handle(next http.HandlerFunc) http.HandlerFunc {
 		}()
 		next(w, r)
 	}
+}
+
+// credentialSummary 概括请求携带的调用凭据（**不回显全文**）。
+// 给 401 日志用 —— 一眼区分"没带"和"带错"。
+func credentialSummary(r *http.Request) string {
+	describe := func(v string) string {
+		if strings.TrimSpace(v) == "" {
+			return "未携带"
+		}
+		return "指纹 " + store.CredentialHint(strings.TrimSpace(v))
+	}
+	return "X-Api-Key=" + describe(r.Header.Get("X-Api-Key")) +
+		" Authorization=" + describe(r.Header.Get("Authorization"))
 }
 
 // requestIDOf 取或铸一个请求 id。
