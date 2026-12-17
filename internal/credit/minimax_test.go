@@ -669,3 +669,93 @@ func TestMinimaxRefreshRequestShape(t *testing.T) {
 		t.Fatalf("client_id = %q", seen.Get("client_id"))
 	}
 }
+
+// ── 网关签名 ──────────────────────────────────────────────────────
+
+// `/minimax-cloud/*` 网关要 `x-timestamp` + `x-signature`，只带 Bearer 会拿到
+// HTTP 400 {"error":"invalid signature"}，签到 / 积分整条失效（2026-12 实测）。
+//
+//	这两个测试各守一头：签到请求必须带签名；mavis 路径**必须不带**
+//	（加未经验证的头是猜测，可能被上游按"非官方客户端"处理）。
+func TestMinimaxCloudRequestsAreSigned(t *testing.T) {
+	var signedStatus, signedClaim bool
+	adapter, _ := minimaxTestAdapter(t, func(r *http.Request) (int, string) {
+		ts := r.Header.Get("x-timestamp")
+		sig := r.Header.Get("x-signature")
+		switch r.URL.Path {
+		case minimaxSigninStatusPath:
+			if ts == "" || sig == "" {
+				t.Errorf("signin status missing signature headers: ts=%q sig=%q", ts, sig)
+			}
+			want := minimaxSignHex(ts, "")
+			if sig != want {
+				t.Errorf("status signature = %q, want md5(ts+salt) = %q", sig, want)
+			}
+			signedStatus = true
+			return 200, `{"base_resp":{"status_code":0},"data":{"days":[` +
+				`{"day_no":1,"status":3,"points":20,"is_today":false},` +
+				`{"day_no":2,"status":2,"points":20,"is_today":true}]}}`
+		case minimaxSigninClaimPath:
+			if ts == "" || sig == "" {
+				t.Errorf("signin claim missing signature headers: ts=%q sig=%q", ts, sig)
+			}
+			want := minimaxSignHex(ts, "{}")
+			if sig != want {
+				t.Errorf("claim signature = %q, want md5(ts+salt+body) = %q", sig, want)
+			}
+			signedClaim = true
+			return 200, `{"base_resp":{"status_code":0},"data":{"claim_result":1,"points":20}}`
+		case minimaxCreditPath:
+			if ts == "" || sig == "" {
+				t.Errorf("credit details missing signature headers: ts=%q sig=%q", ts, sig)
+			}
+			signedStatus = true
+			return 200, `{"base_resp":{"status_code":0},"details":[],"total_count":0}`
+		}
+		return 200, `{}`
+	})
+	credits, err := adapter.Credits(context.Background(), minimaxTestCredential())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(credits.Campaigns) != 1 || !credits.Campaigns[0].Claimable {
+		t.Fatalf("campaign parse broken by signature change: %#v", credits.Campaigns)
+	}
+	if _, err := adapter.Claim(context.Background(), minimaxTestCredential(), ""); err != nil {
+		t.Fatalf("claim failed: %v", err)
+	}
+	if !signedStatus || !signedClaim {
+		t.Fatalf("expected signed status+claim+credit requests, got status=%v claim=%v", signedStatus, signedClaim)
+	}
+}
+
+// /mavis/*（模型目录、推理）不走签名网关，头里**不许**出现签名 ——
+// 多一个未经验证的头可能被上游按"非官方客户端"处理。
+func TestMinimaxMavisRequestsStayUnsigned(t *testing.T) {
+	adapter, _ := minimaxTestAdapter(t, func(r *http.Request) (int, string) {
+		if strings.HasPrefix(r.URL.Path, "/minimax-cloud/") {
+			return 200, `{}`
+		}
+		if r.Header.Get("x-signature") != "" || r.Header.Get("x-timestamp") != "" {
+			t.Errorf("mavis path %s must not carry signature headers", r.URL.Path)
+		}
+		if r.Header.Get("Authorization") != "Bearer mock-access" {
+			t.Errorf("mavis path %s lost the bearer token", r.URL.Path)
+		}
+		return 200, `{"providers":[{"providerId":"minimax","config":{"models":{"MiniMax-M3":{"name":"M3","limit":{"context":1000000,"output":128000},"thinking_config":{"mode":"switchable"}},"MiniMax-M3.1-Flash-Preview":{"name":"M3.1-Flash-Preview","limit":{"context":512000,"output":128000},"modalities":{"input":["text","image"]},"thinking_config":{"mode":"forced_on"}},"model_order":["MiniMax-M3","MiniMax-M3.1-Flash-Preview"]}}}]}`
+	})
+	if _, err := adapter.Models(context.Background(), minimaxTestCredential()); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+// 独立向量锁算法：md5(秒 + 盐 + 请求体)。
+//	期望值由本测试外部工具按 hashlib.md5 独立算出，不与实现共用代码。
+func TestMinimaxSignHexVector(t *testing.T) {
+	if got := minimaxSignHex("1700000000", "{}"); got != "b0c74b46e28053fb22e53239b1061505" {
+		t.Fatalf("signed body vector = %s", got)
+	}
+	if got := minimaxSignHex("1700000000", ""); got != "05064c6d0266350eeac121b673536c14" {
+		t.Fatalf("empty body vector = %s", got)
+	}
+}

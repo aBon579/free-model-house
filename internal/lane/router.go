@@ -1268,7 +1268,7 @@ func skipLane(cands []candidate, from int, laneID string) {
 //
 //	Qoder / Qoder 中国版 / TRAE **三个渠道**，而它的额度与风控是渠道内
 //	账号级的：Qoder 被拒完全不代表 TRAE 也被拒。
-//	照抄 `skipLane` 会把本次唯一还有希望的替补一起跳过。
+//	整条车道一起跳会把本次唯一还有希望的替补一起跳过。
 func skipRestOfLane(cands []candidate, from int, c *candidate) {
 	if c.Lane != CreditLaneID {
 		skipLane(cands, from, c.Lane)

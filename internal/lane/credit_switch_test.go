@@ -105,7 +105,7 @@ func TestCreditSingleCandidateWhenSwitchOff(t *testing.T) {
 
 // ⚠️ **跳过必须按渠道，不能按车道** ——
 // Credit 是一条车道装着三个渠道；Qoder 被拒完全不代表 TRAE 也被拒。
-// 照抄整车道跳过会把本次唯一还有希望的替补一起跳过。
+// 整条车道一起跳会把本次唯一还有希望的替补一起跳过。
 func TestSkipRestOfLaneIsPerProviderInCredit(t *testing.T) {
 	cands := []candidate{
 		{Lane: CreditLaneID, Model: "qoder/a", Full: "credit/qoder/a"},

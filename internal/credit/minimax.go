@@ -24,9 +24,11 @@ package credit
 import (
 	"bytes"
 	"context"
+	"crypto/md5"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -85,6 +87,14 @@ const (
 
 	// minimaxCheckinID 是每日签到的领取项 id。
 	minimaxCheckinID = "daily-checkin"
+
+	// minimaxSignSalt 是 `/minimax-cloud/*` 网关签名用的盐，来自网页端打包产物。
+	//
+	// ⚠️ 它是**公开常量**（所有客户端都埋着同一份），不是凭据；
+	//
+	//	但上游换了版本它就可能跟着换 —— 届时签到/积分会集体退回
+	//	「invalid signature」，这个症状字符串就是排障入口。
+	minimaxSignSalt = "I*7Cf%WZ#S&%1RlZJ&C2"
 
 	// minimaxDefaultMaxTokens 是没有输出预算时的兜底值。
 	//
@@ -384,7 +394,7 @@ func (a *minimaxAdapter) Models(ctx context.Context, c Credential) ([]Model, err
 		return nil, err
 	}
 	endpoint := a.apiHost + minimaxModelsPath + "?region=" + minimaxRegion + "&buildEnv=" + minimaxBuildEnv
-	payload, status, err := a.call(ctx, http.MethodGet, endpoint, minimaxAuthHeaders(c), nil, "")
+	payload, status, err := a.call(ctx, http.MethodGet, endpoint, minimaxMavisHeaders(c), nil, "")
 	if err == nil && status < 300 {
 		if models := minimaxParseModels(payload); len(models) > 0 {
 			return models, nil
@@ -554,7 +564,7 @@ func (a *minimaxAdapter) Credits(ctx context.Context, c Credential) (Credits, er
 	}
 	warnings := []string{}
 
-	payload, status, err := a.call(ctx, http.MethodGet, a.apiHost+minimaxCreditPath, minimaxAuthHeaders(c), nil, "")
+	payload, status, err := a.call(ctx, http.MethodGet, a.apiHost+minimaxCreditPath, minimaxCloudHeaders(c, nil), nil, "")
 	switch {
 	case err != nil:
 		warnings = append(warnings, "积分余额查询失败："+err.Error())
@@ -636,7 +646,7 @@ func minimaxCreditBalance(payload map[string]any) (Balance, bool) {
 // signin 查签到面板。
 func (a *minimaxAdapter) signin(ctx context.Context, c Credential) (Campaign, error) {
 	endpoint := a.apiHost + minimaxSigninStatusPath + "?timezone_id=" + url.QueryEscape(minimaxTimezone)
-	payload, status, err := a.call(ctx, http.MethodGet, endpoint, minimaxAuthHeaders(c), nil, "")
+	payload, status, err := a.call(ctx, http.MethodGet, endpoint, minimaxCloudHeaders(c, nil), nil, "")
 	if err != nil {
 		return Campaign{}, err
 	}
@@ -703,7 +713,7 @@ func (a *minimaxAdapter) Claim(ctx context.Context, c Credential, id string) (Cl
 		return out, err
 	}
 	endpoint := a.apiHost + minimaxSigninClaimPath + "?timezone_id=" + url.QueryEscape(minimaxTimezone)
-	payload, status, err := a.call(ctx, http.MethodPost, endpoint, minimaxAuthHeaders(c), []byte("{}"), "application/json")
+	payload, status, err := a.call(ctx, http.MethodPost, endpoint, minimaxCloudHeaders(c, []byte("{}")), []byte("{}"), "application/json")
 	if err != nil {
 		out.Message = "领取未确认成功，请先查询签到状态；未自动重试"
 		return out, err
@@ -1085,12 +1095,50 @@ func (a *minimaxAdapter) call(ctx context.Context, method, endpoint string, head
 	return payload, resp.StatusCode, nil
 }
 
-// minimaxAuthHeaders 业务请求的头。
+// minimaxCloudHeaders 业务（`/minimax-cloud/*`）请求的头。
 //
-// ⚠️ 这条上游**只需 Bearer** —— 实测目录 / 积分 / 签到都是如此，
+// ⚠️ **这条网关要签名** —— 只带 Bearer 会拿到
 //
-//	不需要设备标头或签名（那与 Qoder 的 /sash/ 端点是两回事）。
-func minimaxAuthHeaders(c Credential) map[string]string {
+//	HTTP 400 {"error":"invalid signature"}，签到 / 积分因此整条失效
+//	（2026-12 实测：补上两个头之后同一端点改回 401 invalid access token）。
+//
+// 签名取自网页端（code.minimax.cn 3.1.26）的请求拦截器：
+//
+//	x-timestamp 秒级 Unix；
+//	x-signature = md5(时间戳 + 盐 + 请求体)，
+//	GET 的请求体按空串计，POST 按**实际发送的 JSON 字节**计
+//	（网页端 JSON.stringify 的输出与本项目 json.Marshal 的紧凑输出一致，
+//	都是无空格键序保持的 JSON —— 签名对字节，所以两边必须逐字节相同）。
+//
+// 盐是网页端打包产物里的公开常量；md5 只作请求防篡改，不是凭据。
+// `/mavis/*`（推理、模型目录）不走这条网关，**不带**这两个头（实测同样放行到鉴权层）。
+func minimaxCloudHeaders(c Credential, body []byte) map[string]string {
+	headers := map[string]string{"Authorization": "Bearer " + c.Text("accessToken", "access_token")}
+	sec := strconv.FormatInt(time.Now().Unix(), 10)
+	payload := ""
+	if len(body) > 0 {
+		payload = string(body)
+	}
+	headers["x-timestamp"] = sec
+	headers["x-signature"] = minimaxSignHex(sec, payload)
+	return headers
+}
+
+// minimaxSignHex 算网关签名：md5(秒级时间戳 + 盐 + 请求体)。
+//
+//	单独立出来是为了能对着独立算出的向量做数值验证 ——
+//	公式一旦被"顺手重构"坏，上面的端到端测试只会看到 400，查不出哪一环错了。
+func minimaxSignHex(sec, payload string) string {
+	sum := md5.Sum([]byte(sec + minimaxSignSalt + payload))
+	return hex.EncodeToString(sum[:])
+}
+
+// minimaxMavisHeaders 业务请求的头。
+//
+// ⚠️ `/mavis/*`（模型目录、推理）**只需 Bearer** —— 实测带不带签名都放行到鉴权层。
+//
+//	签名只属于 `/minimax-cloud/*` 那条网关（见 minimaxCloudHeaders）。
+func minimaxMavisHeaders(c Credential) map[string]string {
 	return map[string]string{"Authorization": "Bearer " + c.Text("accessToken", "access_token")}
 }
 
