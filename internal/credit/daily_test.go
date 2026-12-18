@@ -34,9 +34,9 @@ func TestSumBalance(t *testing.T) {
 	}
 }
 
-// TestDailyUsedIsDeltaFromBaseline 验证**今日消耗 = 累计已用 − 基线**。
+// TestDailyUsedIsDeltaFromBaseline 验证**今日消耗 = 基线（零点剩余）− 当前剩余**。
 //
-// ⚠️ 上游只报**累计**已用，直接拿来当"今日消耗"会把过去所有消耗都算进来。
+// ⚠️ 上游报的累计口径不可靠，剩余的日差值才是"今天花了多少"。
 func TestDailyUsedIsDeltaFromBaseline(t *testing.T) {
 	day := creditDay(time.Now())
 	accounts := []storedAccount{
@@ -48,12 +48,12 @@ func TestDailyUsedIsDeltaFromBaseline(t *testing.T) {
 					{Name: "积分", Remaining: ptr(700.0), Used: ptr(300.0), Unit: "points"},
 				}},
 			},
-			DailyBaseline: &dailyBaseline{Day: day, Used: 250.0},
+			DailyBaseline: &dailyBaseline{Day: day, Remaining: 750.0},
 		},
 	}
 	info := providerDaily(accounts, day)
 	if info.UsedToday != 50 {
-		t.Fatalf("今日消耗该是 300-250=50，实际 %v", info.UsedToday)
+		t.Fatalf("今日消耗该是 750-700=50，实际 %v", info.UsedToday)
 	}
 	if info.Remaining != 700 {
 		t.Fatalf("剩余该是 700，实际 %v", info.Remaining)
@@ -98,7 +98,7 @@ func TestDailyUsedBaselineFromYesterdayIsIgnored(t *testing.T) {
 					{Name: "积分", Remaining: ptr(700.0), Used: ptr(300.0), Unit: "points"},
 				}},
 			},
-			DailyBaseline: &dailyBaseline{Day: yesterday, Used: 100.0},
+			DailyBaseline: &dailyBaseline{Day: yesterday, Remaining: 100.0},
 		},
 	}
 	info := providerDaily(accounts, today)
@@ -109,12 +109,12 @@ func TestDailyUsedBaselineFromYesterdayIsIgnored(t *testing.T) {
 
 // TestDailyUsedResetsNextDay 验证**今日消耗第二天清零**。
 //
-// ⚠️ 完整走一遍真实流程：
+// ⚠️ 完整走一遍真实流程（基线记的是**剩余**）：
 //
-//	今天第一次刷新余额 → 建基线（累计 100，今日消耗 0）
-//	今天消耗到累计 150        → 今日消耗 50
-//	跨天（第二天）刷新余额     → 基线重置为 150，今日消耗归零
-//	第二天又消耗到累计 180     → 今日消耗 30（只算第二天的）
+//	今天第一次刷新余额 → 建基线（剩余 900，今日消耗 0）
+//	今天消耗到剩余 850          → 今日消耗 50
+//	跨天（第二天）刷新余额       → 基线重置为 850，今日消耗归零
+//	第二天又消耗到剩余 820       → 今日消耗 30（只算第二天的）
 //
 // 这是"只记录当天消耗"的核心保证。
 func TestDailyUsedResetsNextDay(t *testing.T) {
@@ -125,23 +125,23 @@ func TestDailyUsedResetsNextDay(t *testing.T) {
 
 	a := storedAccount{}
 
-	// ① 今天第一次刷新：累计已用 100 → 建基线。
+	// ① 今天第一次刷新：剩余 900 → 建基线。
 	m.syncDailyBaseline(&a, Credits{Balances: []Balance{
-		{Name: "积分", Used: ptr(100.0), Unit: "points"},
+		{Name: "积分", Remaining: ptr(900.0), Unit: "points"},
 	}})
-	if a.DailyBaseline == nil || a.DailyBaseline.Day != today {
-		t.Fatalf("该建立今天的基线: %+v", a.DailyBaseline)
+	if a.DailyBaseline == nil || a.DailyBaseline.Day != today || a.DailyBaseline.Remaining != 900 {
+		t.Fatalf("该建立今天的基线（剩余 900）: %+v", a.DailyBaseline)
 	}
 
-	// ② 今天消耗到 150：基线不动，今日消耗 = 50。
+	// ② 今天消耗到剩余 850：基线不动，今日消耗 = 50。
 	a.Credits = &Credits{Balances: []Balance{
-		{Name: "积分", Remaining: ptr(850.0), Used: ptr(150.0), Unit: "points"},
+		{Name: "积分", Remaining: ptr(850.0), Unit: "points"},
 	}}
 	m.syncDailyBaseline(&a, *a.Credits)
 	accounts := []storedAccount{a}
 	info := providerDaily(accounts, today)
 	if info.UsedToday != 50 {
-		t.Fatalf("今日消耗该是 150-100=50，实际 %v", info.UsedToday)
+		t.Fatalf("今日消耗该是 900-850=50，实际 %v", info.UsedToday)
 	}
 
 	// ③ 跨天：基线的日期是昨天 → 今日消耗为 0（不把昨天的算进今天）。
@@ -152,10 +152,10 @@ func TestDailyUsedResetsNextDay(t *testing.T) {
 		t.Fatalf("跨天后今日消耗该清零，实际 %v", info.UsedToday)
 	}
 
-	// ④ 第二天第一次刷新余额：基线重置成当前累计（150）。
+	// ④ 第二天第一次刷新余额：基线重置成当前剩余（850）。
 	m.syncDailyBaseline(&a, *a.Credits)
-	if a.DailyBaseline.Day != today || a.DailyBaseline.Used != 150 {
-		t.Fatalf("跨天后该把基线重置成当前累计: %+v", a.DailyBaseline)
+	if a.DailyBaseline.Day != today || a.DailyBaseline.Remaining != 850 {
+		t.Fatalf("跨天后该把基线重置成当前剩余: %+v", a.DailyBaseline)
 	}
 	accounts = []storedAccount{a}
 	info = providerDaily(accounts, today)
@@ -163,15 +163,15 @@ func TestDailyUsedResetsNextDay(t *testing.T) {
 		t.Fatalf("跨天后重新起算，今日消耗该是 0，实际 %v", info.UsedToday)
 	}
 
-	// ⑤ 第二天又消耗到 180：今日消耗 = 30（只算第二天的）。
+	// ⑤ 第二天又消耗到 820：今日消耗 = 30（只算第二天的）。
 	a.Credits = &Credits{Balances: []Balance{
-		{Name: "积分", Remaining: ptr(820.0), Used: ptr(180.0), Unit: "points"},
+		{Name: "积分", Remaining: ptr(820.0), Unit: "points"},
 	}}
 	m.syncDailyBaseline(&a, *a.Credits)
 	accounts = []storedAccount{a}
 	info = providerDaily(accounts, today)
 	if info.UsedToday != 30 {
-		t.Fatalf("第二天今日消耗该是 180-150=30，实际 %v", info.UsedToday)
+		t.Fatalf("第二天今日消耗该是 850-820=30，实际 %v", info.UsedToday)
 	}
 }
 
@@ -195,7 +195,7 @@ func TestDailyUsedStaleBaselineWithoutRefresh(t *testing.T) {
 				}},
 			},
 			// 基线是昨天的，且**没有**跨天后的刷新。
-			DailyBaseline: &dailyBaseline{Day: "2000-01-01", Used: 400.0},
+			DailyBaseline: &dailyBaseline{Day: "2000-01-01", Remaining: 400.0},
 		},
 	}
 	info := providerDaily(accounts, today)
@@ -224,12 +224,12 @@ func TestDailyUsedIncludesDisabledAccounts(t *testing.T) {
 					{Name: "积分", Remaining: ptr(400.0), Used: ptr(600.0), Unit: "points"},
 				}},
 			},
-			DailyBaseline: &dailyBaseline{Day: today, Used: 550.0},
+			DailyBaseline: &dailyBaseline{Day: today, Remaining: 450.0},
 		},
 	}
 	info := providerDaily(accounts, today)
 	if info.UsedToday != 50 {
-		t.Fatalf("停用账号的消耗也要算，今日消耗该是 50，实际 %v", info.UsedToday)
+		t.Fatalf("停用账号的消耗也要算，今日消耗该是 450-400=50，实际 %v", info.UsedToday)
 	}
 	if info.Accounts != 1 || info.EnabledAccounts != 0 {
 		t.Fatalf("账号数不对: %d / %d", info.Accounts, info.EnabledAccounts)
@@ -241,33 +241,63 @@ func TestSyncDailyBaseline(t *testing.T) {
 	m := &Manager{}
 	today := creditDay(time.Now())
 
-	// ① 第一次：建立基线。
+	// ① 第一次：建立基线（记剩余）。
 	a := storedAccount{}
 	m.syncDailyBaseline(&a, Credits{Balances: []Balance{
-		{Name: "积分", Used: ptr(100.0), Unit: "points"},
+		{Name: "积分", Remaining: ptr(100.0), Unit: "points"},
 	}})
 	if a.DailyBaseline == nil {
 		t.Fatal("第一次该建立基线")
 	}
-	if a.DailyBaseline.Used != 100 || a.DailyBaseline.Day != today {
+	if a.DailyBaseline.Remaining != 100 || a.DailyBaseline.Day != today {
 		t.Fatalf("基线不对: %+v", a.DailyBaseline)
 	}
 
 	// ② 同一天再刷新：基线不动（否则今日消耗永远是 0）。
 	m.syncDailyBaseline(&a, Credits{Balances: []Balance{
-		{Name: "积分", Used: ptr(160.0), Unit: "points"},
+		{Name: "积分", Remaining: ptr(40.0), Unit: "points"},
 	}})
-	if a.DailyBaseline.Used != 100 {
-		t.Fatalf("同一天的基线不该被改，实际 %v", a.DailyBaseline.Used)
+	if a.DailyBaseline.Remaining != 100 {
+		t.Fatalf("同一天的基线不该被改，实际 %v", a.DailyBaseline.Remaining)
 	}
 
-	// ③ 跨天：重置成当前累计。
+	// ③ 跨天：重置成当前剩余。
 	a.DailyBaseline.Day = creditDay(time.Now().AddDate(0, 0, -1))
 	m.syncDailyBaseline(&a, Credits{Balances: []Balance{
-		{Name: "积分", Used: ptr(300.0), Unit: "points"},
+		{Name: "积分", Remaining: ptr(300.0), Unit: "points"},
 	}})
-	if a.DailyBaseline.Used != 300 || a.DailyBaseline.Day != today {
+	if a.DailyBaseline.Remaining != 300 || a.DailyBaseline.Day != today {
 		t.Fatalf("跨天该重置基线，实际 %+v", a.DailyBaseline)
+	}
+}
+
+// TestAdjustBaselineForClaim 验证**领取增量补进基线**。
+//
+// ⚠️ 不补的话：今日消耗 = 基线 − 剩余，领取推高剩余后差值变负、被钳成 0，
+//
+//	今天真实的花费就被这笔领取抹掉了。
+func TestAdjustBaselineForClaim(t *testing.T) {
+	today := creditDay(time.Now())
+
+	// ① 同一天 + 有基线：增量补进去。
+	a := storedAccount{DailyBaseline: &dailyBaseline{Day: today, Remaining: 900.0}}
+	adjustBaselineForClaim(&a, 50.0, today)
+	if a.DailyBaseline.Remaining != 950 {
+		t.Fatalf("领取后基线该是 900+50=950，实际 %v", a.DailyBaseline.Remaining)
+	}
+
+	// ② 增量为 0 / 负：不动。
+	adjustBaselineForClaim(&a, 0, today)
+	adjustBaselineForClaim(&a, -10, today)
+	if a.DailyBaseline.Remaining != 950 {
+		t.Fatalf("增量不为正时基线不该动，实际 %v", a.DailyBaseline.Remaining)
+	}
+
+	// ③ 跨天：不动（新一天的基线由 syncDailyBaseline 直接记新剩余）。
+	a.DailyBaseline.Day = creditDay(time.Now().AddDate(0, 0, -1))
+	adjustBaselineForClaim(&a, 50.0, today)
+	if a.DailyBaseline.Remaining != 950 {
+		t.Fatalf("跨天时领取不该改昨天的基线，实际 %v", a.DailyBaseline.Remaining)
 	}
 }
 

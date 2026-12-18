@@ -28,7 +28,7 @@ func TestDailyUsageIncludesAllProviders(t *testing.T) {
 					{Name: "余额", Remaining: ptr(100.0), Used: ptr(50.0), Unit: "credits"},
 				}},
 			},
-			DailyBaseline: &dailyBaseline{Day: day, Used: 40.0},
+			DailyBaseline: &dailyBaseline{Day: day, Remaining: 110.0},
 		}
 		m.state.Accounts = append(m.state.Accounts, acc)
 	}
@@ -59,7 +59,7 @@ func TestDailyUsageIncludesAllProviders(t *testing.T) {
 	// 配了账号的两个渠道：数据要对。
 	q := byID["qoder"]
 	if q.UsedToday != 10 {
-		t.Fatalf("Qoder 今日消耗该是 50-40=10，实际 %v", q.UsedToday)
+		t.Fatalf("Qoder 今日消耗该是 110-100=10，实际 %v", q.UsedToday)
 	}
 	if q.Remaining != 100 {
 		t.Fatalf("Qoder 剩余该是 100，实际 %v", q.Remaining)
