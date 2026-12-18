@@ -507,11 +507,13 @@ func TestMinimaxPrepareClampsMaxTokens(t *testing.T) {
 //	两者数值上偶然重合 —— 写成"total_count 就是余额"不会被测出来。
 func TestMinimaxCreditBalance(t *testing.T) {
 	balance, ok := minimaxCreditBalance(map[string]any{
-		"details": []any{
-			map[string]any{"remaining_amount": "800.00", "consumed_amount": "0.00", "granted_amount": "800.00", "expire_at_ms": float64(1793203200000)},
-			map[string]any{"remaining_amount": "50.50", "consumed_amount": "9.50", "granted_amount": "60.00", "expire_at_ms": float64(1793000000000)},
+		"data": map[string]any{
+			"details": []any{
+				map[string]any{"remaining_amount": "800.00", "consumed_amount": "0.00", "granted_amount": "800.00", "expire_at_ms": float64(1793203200000)},
+				map[string]any{"remaining_amount": "50.50", "consumed_amount": "9.50", "granted_amount": "60.00", "expire_at_ms": float64(1793000000000)},
+			},
+			"total_count": float64(2),
 		},
-		"total_count": float64(2),
 	})
 	if !ok {
 		t.Fatal("balance not parsed")
@@ -530,9 +532,73 @@ func TestMinimaxCreditBalance(t *testing.T) {
 	}
 }
 
+// ⚠️ **`details` 在 `data` 包装层里** ——
+//
+//	签到面板、领取结果都是先剥 `data` 再取字段，余额这里漏了，
+//	于是取不到任何明细 —— 余额恒为"未知"，今日消耗跟着恒为 0。
+//
+//	顶层形状也要继续认（老数据/别的网关），两处都不能崩。
+func TestMinimaxCreditBalanceReadsDataEnvelope(t *testing.T) {
+	nested, ok := minimaxCreditBalance(map[string]any{
+		"base_resp": map[string]any{"status_code": float64(0)},
+		"data": map[string]any{
+			"details":    []any{map[string]any{"remaining_amount": "120.25", "granted_amount": "200.00", "consumed_amount": "79.75"}},
+			"total_count": float64(1),
+		},
+	})
+	if !ok {
+		t.Fatal("the data envelope must be unwrapped")
+	}
+	if nested.Remaining == nil || *nested.Remaining != 120.25 {
+		t.Fatalf("remaining = %#v, want 120.25", nested.Remaining)
+	}
+	flat, ok := minimaxCreditBalance(map[string]any{
+		"details":     []any{map[string]any{"remaining_amount": "120.25"}},
+		"total_count": float64(1),
+	})
+	if !ok {
+		t.Fatal("the flat shape must keep working")
+	}
+	if flat.Remaining == nil || *flat.Remaining != 120.25 {
+		t.Fatalf("flat remaining = %#v, want 120.25", flat.Remaining)
+	}
+}
+
+// ⚠️ **金额字段是带千分位逗号的字符串** ——
+//
+//	`strconv.ParseFloat` 吃不下逗号，会静默失败，
+//	于是这个包的剩余被当成"没有数据"，余额越算越少。
+//	负数（欠费/过期包冲抵）按 0 算，不拉低总额。
+func TestMinimaxAmountHandlesThousandsAndNegatives(t *testing.T) {
+	if v := minimaxAmount("1,234.50"); v == nil || *v != 1234.5 {
+		t.Fatalf("thousands separator = %#v, want 1234.5", v)
+	}
+	if v := minimaxAmount("-12.30"); v != nil {
+		t.Fatalf("a negative amount must not be counted: %#v", *v)
+	}
+	if v := minimaxAmount(""); v != nil {
+		t.Fatalf("an empty amount is not a number: %#v", *v)
+	}
+	balance, ok := minimaxCreditBalance(map[string]any{
+		"data": map[string]any{
+			"details": []any{
+				map[string]any{"remaining_amount": "1,000.00", "granted_amount": "1,000.00"},
+				map[string]any{"remaining_amount": "-20.00", "granted_amount": "50.00"},
+			},
+			"total_count": float64(2),
+		},
+	})
+	if !ok {
+		t.Fatal("balance not parsed")
+	}
+	if balance.Remaining == nil || *balance.Remaining != 1000 {
+		t.Fatalf("remaining = %#v, want 1000", balance.Remaining)
+	}
+}
+
 // 余额为 0 是**真的 0**，不是查询失败。
 func TestMinimaxCreditBalanceZeroIsNotAFailure(t *testing.T) {
-	balance, ok := minimaxCreditBalance(map[string]any{"total_count": float64(0)})
+	balance, ok := minimaxCreditBalance(map[string]any{"data": map[string]any{"total_count": float64(0)}})
 	if !ok {
 		t.Fatal("a zero balance must parse")
 	}
@@ -710,7 +776,7 @@ func TestMinimaxCloudRequestsAreSigned(t *testing.T) {
 				t.Errorf("credit details missing signature headers: ts=%q sig=%q", ts, sig)
 			}
 			signedStatus = true
-			return 200, `{"base_resp":{"status_code":0},"details":[],"total_count":0}`
+			return 200, `{"base_resp":{"status_code":0},"data":{"details":[],"total_count":0}}`
 		}
 		return 200, `{}`
 	})

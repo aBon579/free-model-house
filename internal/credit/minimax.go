@@ -96,6 +96,9 @@ const (
 	//	「invalid signature」，这个症状字符串就是排障入口。
 	minimaxSignSalt = "I*7Cf%WZ#S&%1RlZJ&C2"
 
+	// minimaxCreditPageSize 是积分明细每页的条数（网页端用的就是 20）。
+	minimaxCreditPageSize = 20
+
 	// minimaxDefaultMaxTokens 是没有输出预算时的兜底值。
 	//
 	// ⚠️ 不能留 0 —— 0 在 Anthropic 形状里是"一个 token 都不给"。
@@ -564,7 +567,7 @@ func (a *minimaxAdapter) Credits(ctx context.Context, c Credential) (Credits, er
 	}
 	warnings := []string{}
 
-	payload, status, err := a.call(ctx, http.MethodGet, a.apiHost+minimaxCreditPath, minimaxCloudHeaders(c, nil), nil, "")
+	payload, status, err := a.call(ctx, http.MethodGet, a.apiHost+minimaxCreditPath+"?page_number=1&page_size="+strconv.Itoa(minimaxCreditPageSize)+"&include_expired=true", minimaxCloudHeaders(c, nil), nil, "")
 	switch {
 	case err != nil:
 		warnings = append(warnings, "积分余额查询失败："+err.Error())
@@ -596,6 +599,35 @@ func (a *minimaxAdapter) Credits(ctx context.Context, c Credential) (Credits, er
 	return out, nil
 }
 
+// minimaxPayload 剥掉上游响应的包装层，取出真正装数据的那个对象。
+//
+// ⚠️ **为什么要统一走这里** ——
+//
+//	这条上游是信封形状：`{base_resp, data: {...}}`，而 `data` 里可能再套一层。
+//	每个端点各写各的剥壳逻辑，迟早有**一个**端点漏掉 ——
+//	漏掉的那个不报错，只是安静地取不到字段：
+//	签到面板与领取结果都剥了，积分余额没剥，于是余额恒为"未知"，
+//	首页「今日消耗」跟着恒为 0，而 Credit 页的「查询余额」
+//	（当场调上游、响应直接回页面）看起来一切正常。
+//
+//	所以这里给**统一入口**，三个端点都走它。
+func minimaxPayload(m map[string]any) map[string]any {
+	for i := 0; i < 4; i++ {
+		var next map[string]any
+		for _, key := range []string{"data", "Data", "Result", "result"} {
+			if obj, ok := m[key].(map[string]any); ok {
+				next = obj
+				break
+			}
+		}
+		if next == nil {
+			return m
+		}
+		m = next
+	}
+	return m
+}
+
 // minimaxCreditBalance 解析积分余额。
 //
 // ⚠️ **余额 = Σ `details[].remaining_amount`**（各包剩余之和）。
@@ -604,10 +636,11 @@ func (a *minimaxAdapter) Credits(ctx context.Context, c Credential) (Credits, er
 //	余额为 0 时 details 整个缺失、total_count 恰好也是 0，
 //	两者在数值上偶然重合，写成"total_count 就是余额"不会被测出来。
 func minimaxCreditBalance(payload map[string]any) (Balance, bool) {
-	details, ok := payload["details"].([]any)
+	data := minimaxPayload(payload)
+	details, ok := data["details"].([]any)
 	if !ok {
 		// 缺 details ⇒ 余额 0（真的为 0）—— 但要先确认形状对得上。
-		if _, exists := payload["total_count"]; !exists {
+		if _, exists := data["total_count"]; !exists {
 			return Balance{}, false
 		}
 		zero := 0.0
@@ -618,14 +651,14 @@ func minimaxCreditBalance(payload map[string]any) (Balance, bool) {
 	var expiry int64
 	for _, item := range details {
 		e := Object(item)
-		if v := Number(e["remaining_amount"]); v != nil {
+		if v := minimaxAmount(e["remaining_amount"]); v != nil {
 			remaining += *v
 		}
-		if v := Number(e["granted_amount"]); v != nil {
+		if v := minimaxAmount(e["granted_amount"]); v != nil {
 			granted += *v
 			haveTotal = true
 		}
-		if v := Number(e["consumed_amount"]); v != nil {
+		if v := minimaxAmount(e["consumed_amount"]); v != nil {
 			consumed += *v
 			haveUsed = true
 		}
@@ -663,16 +696,51 @@ func (a *minimaxAdapter) signin(ctx context.Context, c Credential) (Campaign, er
 	return campaign, nil
 }
 
+// minimaxAmount 解析上游的金额字段。
+//
+// ⚠️ **这些字段是带千分位逗号的字符串**，例如 "1,234.50" ——
+//
+//	`strconv.ParseFloat` 直接吃不下逗号，会静默解析失败，
+//	于是这个包的剩余被当成"没有数据"，余额越算越少。
+//
+// ⚠️ **负数要按 0 算** ——
+//
+//	上游的剩余可能是 "-12.30"（欠费/过期包冲抵），
+//	这种包不参与"剩余"求和，否则整个余额会被拉成负数。
+func minimaxAmount(v any) *float64 {
+	switch n := v.(type) {
+	case float64:
+		if n < 0 {
+			return nil
+		}
+		return &n
+	case json.Number:
+		f, err := n.Float64()
+		if err != nil || f < 0 {
+			return nil
+		}
+		return &f
+	case string:
+		s := strings.TrimSpace(strings.ReplaceAll(n, ",", ""))
+		if s == "" {
+			return nil
+		}
+		f, err := strconv.ParseFloat(s, 64)
+		if err != nil || f < 0 {
+			return nil
+		}
+		return &f
+	}
+	return nil
+}
+
 // minimaxSigninCampaign 解析签到面板。
 //
 // ⚠️ 「今日已领」的判据是 `is_today && status == 3` ——
 //
 //	不能用"没有可领项"反推（那会把"今天还没到点"说成"已经领过了"）。
 func minimaxSigninCampaign(payload map[string]any) (Campaign, bool) {
-	data := payload
-	if nested, ok := payload["data"].(map[string]any); ok {
-		data = nested
-	}
+	data := minimaxPayload(payload)
 	days := Array(data["days"])
 	if len(days) == 0 {
 		return Campaign{}, false
@@ -726,10 +794,7 @@ func (a *minimaxAdapter) Claim(ctx context.Context, c Credential, id string) (Cl
 		out.Message = "领取未确认成功，请先查询签到状态；未自动重试"
 		return out, be
 	}
-	data := payload
-	if nested, ok := payload["data"].(map[string]any); ok {
-		data = nested
-	}
+	data := minimaxPayload(payload)
 	// ⚠️ 幂等判据是 `claim_result`（2 = 已领过），**不是** HTTP 状态码 ——
 	// 重复领取同样返回 200。
 	switch minimaxIntOf(data["claim_result"]) {
