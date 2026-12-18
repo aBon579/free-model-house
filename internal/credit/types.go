@@ -208,6 +208,13 @@ func Number(v any) *float64 {
 	switch n := v.(type) {
 	case float64:
 		return &n
+	// ⚠️ int64 也要认 —— Timestamp 把毫秒数存成 int64 写进凭据，
+	//
+	//	只认 float64/json.Number 的话，落盘那一刻它读回来就是 0
+	//	（"过期时间丢失"被伪装成"永不过期"，主动刷新从此不触发）。
+	case int64:
+		f := float64(n)
+		return &f
 	case json.Number:
 		f, err := n.Float64()
 		if err == nil {

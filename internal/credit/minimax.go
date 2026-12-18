@@ -579,6 +579,13 @@ func (a *minimaxAdapter) Credits(ctx context.Context, c Credential) (Credits, er
 	balance, berr := a.creditBalance(ctx, c)
 	if berr == nil {
 		out.Balances = append(out.Balances, balance)
+	} else if minimaxCredentialExpired(berr) {
+		// ⚠️ 凭据失效必须**原样**往外抛 ——
+		//
+		//	聚合层把它折成一句"均查询失败"的话，Manager 那边的反应式刷新
+		//	（业务请求撞 401 → 刷新凭据重试一次）就认不出它了，
+		//	结果"其实换一次令牌就好"被当成"号死了"。
+		return out, berr
 	} else {
 		warnings = append(warnings, "积分余额查询失败："+berr.Error())
 	}
@@ -586,6 +593,8 @@ func (a *minimaxAdapter) Credits(ctx context.Context, c Credential) (Credits, er
 	campaign, cerr := a.signin(ctx, c)
 	if cerr == nil {
 		out.Campaigns = append(out.Campaigns, campaign)
+	} else if minimaxCredentialExpired(cerr) {
+		return out, cerr
 	} else {
 		warnings = append(warnings, "签到状态查询失败："+cerr.Error())
 	}
@@ -1435,7 +1444,9 @@ func minimaxTextOf(content any) string {
 //	但适配器刚返回、还没落盘的那一刻可能是 int64。
 //	只认一种会把"过期时间丢失"伪装成"永不过期"。
 func minimaxExpiry(c Credential) int64 {
-	for _, key := range []string{"expiresAt", "expires_at", "expire_at"} {
+	// expiresAtMs 是桌面客户端令牌文件的字段名（毫秒）；凭据经备份导入
+	// 或历史落盘时可能只有这一个别名，读不到它等于"永不过期"。
+	for _, key := range []string{"expiresAt", "expiresAtMs", "expires_at", "expire_at"} {
 		if t := minimaxMillis(c[key]); t > 0 {
 			return t
 		}

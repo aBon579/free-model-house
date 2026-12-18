@@ -173,10 +173,38 @@ func NewManager(db *store.DB, vault *store.Vault, client *http.Client) (*Manager
 		return nil, err
 	}
 	m.obsolete = dropped
+	if err := m.repairCredentialAliases(); err != nil {
+		return nil, err
+	}
 	if err := m.migrateAutoClaim(); err != nil {
 		return nil, err
 	}
 	return m, nil
+}
+
+// repairCredentialAliases 把老库存里凭据字段的客户端形态就地归一。
+//
+// ⚠️ NewManager 装载状态**不走 normalizeCredential**（那只在 Add/导入时执行）——
+//
+//	以 expiresAtMs 形状落过盘的账号，加载后 ExpiresAt 永远是 0：
+//	主动刷新不触发、令牌空闲过期后业务请求只剩 401。
+//	这里对缺过期时间的账号做一次别名识别并持久化，让旧账号当场复活。
+func (m *Manager) repairCredentialAliases() error {
+	next := m.copyLocked()
+	repaired := false
+	for i := range next.Accounts {
+		a := &next.Accounts[i]
+		if Timestamp(a.Credential["expiresAt"]) > 0 || Timestamp(a.Credential["expiresAtMs"]) == 0 {
+			continue
+		}
+		next.Accounts[i].Credential = normalizeCredential(a.Credential)
+		accountIdentity(&next.Accounts[i])
+		repaired = true
+	}
+	if !repaired {
+		return nil
+	}
+	return m.saveLocked(next)
 }
 
 // migrateAutoClaim 把旧版"全部渠道"总开关落成每账号的领取时刻。
@@ -506,9 +534,18 @@ func normalizeCredential(c Credential) Credential {
 		}
 	}
 	if Timestamp(out["expiresAt"]) == 0 {
-		for _, key := range []string{"expires_at", "token_expire_at", "TokenExpireAt"} {
+		// ⚠️ 桌面客户端令牌文件里的字段是 **expiresAtMs**（毫秒），不是 expiresAt。
+		//
+		//	设备码登录与备份导入都把这个形状原样透传进来 —— 不认它，
+		//	落盘的过期时间就是 0，"到期前主动刷新"从此不触发，
+		//	令牌静默过期后业务请求只会撞 401。
+		for _, key := range []string{"expires_at", "expiresAtMs", "token_expire_at", "TokenExpireAt"} {
 			if v := Timestamp(c[key]); v > 0 {
 				out["expiresAt"] = v
+				// 别名识别干净一点：旧键换新键，不把两份过期时间留在凭据里。
+				if key != "expires_at" {
+					delete(out, key)
+				}
 				break
 			}
 		}
@@ -519,7 +556,11 @@ func normalizeCredential(c Credential) Credential {
 func accountIdentity(a *storedAccount) {
 	a.UID = a.Credential.Text("uid", "userId", "user_id")
 	a.Hint = store.CredentialHint(a.Credential.Text("accessToken", "access_token", "token", "jwt"))
+	// expiresAtMs 是客户端令牌文件的字段名（毫秒）；老库存里可能只有它。
 	a.ExpiresAt = Timestamp(a.Credential["expiresAt"])
+	if a.ExpiresAt == 0 {
+		a.ExpiresAt = Timestamp(a.Credential["expiresAtMs"])
+	}
 }
 
 func (m *Manager) Add(ctx context.Context, provider, name string, c Credential) (Account, error) {
@@ -805,6 +846,10 @@ func (m *Manager) refresh(ctx context.Context, a storedAccount) (storedAccount, 
 		// 凭据刷新成功 = "停到人工解除"那一档的前提没了；重新登录走 add()，
 		// 那里整条记录是新建的，天然干净。
 		v.ClaimCooldownUntil, v.ClaimCooldownKind = 0, ""
+		// ⚠️ 反应式刷新（业务请求撞 401 才触发）走的就是这一步：
+		//
+		//	上一轮的凭据档是旧令牌换来的判决，令牌换了，档就该清 ——
+		//	不然"其实换一次令牌就好"的号会被永久停领。
 		accountIdentity(v)
 	})
 	if err != nil {
@@ -818,6 +863,36 @@ func (m *Manager) activeCredential(ctx context.Context, a storedAccount) (stored
 		return m.refresh(ctx, a)
 	}
 	return a, nil
+}
+
+// minimaxCredentialExpired 认"令牌已失效"这一类错误：
+// HTTP 401（响应级）或 token_expired / refresh_token_expired（业务码）。
+func minimaxCredentialExpired(err error) bool {
+	if err == nil {
+		return false
+	}
+	var api *APIError
+	if errors.As(err, &api) {
+		return api.Status == http.StatusUnauthorized || api.Code == "token_expired" || api.Code == "refresh_token_expired"
+	}
+	return false
+}
+
+// refreshOnExpired 是业务请求撞 401 之后的反应式刷新。
+//
+// ⚠️ **Revision 陷阱**：refresh 成功后返回的是一份**新账号对象**（Revision 已自增），
+//
+//	调用方必须接着用它做后续的 updateAccount / setClaimHold ——
+//	拿刷新前的旧对象写状态会被乐观锁当成"旧请求结果"丢弃。
+func (m *Manager) refreshOnExpired(ctx context.Context, a storedAccount, err error) (storedAccount, bool) {
+	if !minimaxCredentialExpired(err) {
+		return a, false
+	}
+	fresh, rerr := m.refresh(ctx, a)
+	if rerr != nil {
+		return a, false
+	}
+	return fresh, true
 }
 
 func (m *Manager) RefreshModels(ctx context.Context, id string) error {
@@ -862,6 +937,14 @@ func (m *Manager) Credits(ctx context.Context, id string) (Credits, error) {
 		return Credits{}, err
 	}
 	credits, err := m.adapters[a.Provider].Credits(ctx, m.credentialFor(a))
+	if err != nil {
+		// 业务请求撞 401 多半是"令牌刚过期而主动刷新没赶上"：
+		// 刷新一次凭据再重试一次，别急着把号判死。
+		if fresh, ok := m.refreshOnExpired(ctx, a, err); ok {
+			a = fresh
+			credits, err = m.adapters[a.Provider].Credits(ctx, m.credentialFor(a))
+		}
+	}
 	if err != nil {
 		_ = m.updateAccount(a, func(v *storedAccount) { v.Error = err.Error() })
 		return credits, err
@@ -1000,6 +1083,16 @@ func (m *Manager) Claim(ctx context.Context, id, campaignID string) ([]ClaimResu
 	cred := m.credentialFor(a)
 	credits, err := adapter.Credits(ctx, cred)
 	if err != nil {
+		// 同 Credits：预读撞 401 先刷新一次凭据再重试；
+		// 刷新成功说明凭据还活着，这次 401 不算领取失败。
+		if fresh, ok := m.refreshOnExpired(ctx, a, err); ok {
+			a = fresh
+			adapter = m.adapters[a.Provider]
+			cred = m.credentialFor(a)
+			credits, err = adapter.Credits(ctx, cred)
+		}
+	}
+	if err != nil {
 		m.noteClaimFailure(a, err)
 		return nil, err
 	}
@@ -1019,6 +1112,16 @@ func (m *Manager) Claim(ctx context.Context, id, campaignID string) ([]ClaimResu
 			continue
 		}
 		res, claimErr := adapter.Claim(ctx, cred, campaign.ID)
+		if claimErr != nil && minimaxCredentialExpired(claimErr) {
+			// 业务请求撞 401：先刷新一次凭据，成功就换新令牌重试这一条；
+			// 刷新失败（refresh_token 也死了）才轮到分档处罚。
+			if fresh, ok := m.refreshOnExpired(ctx, a, claimErr); ok {
+				a = fresh
+				adapter = m.adapters[a.Provider]
+				cred = m.credentialFor(a)
+				res, claimErr = adapter.Claim(ctx, cred, campaign.ID)
+			}
+		}
 		if claimErr != nil {
 			res = ClaimResult{ID: campaign.ID, Name: campaign.Name, Message: claimErr.Error()}
 			if h := classifyClaimError(claimErr); h.severity() > worst.severity() {
