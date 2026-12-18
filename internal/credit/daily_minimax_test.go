@@ -140,6 +140,58 @@ func TestMinimaxDailyUsedCountsDownRealSpend(t *testing.T) {
 	}
 }
 
+// ⚠️ **上游偶发失败时，别把已知的余额清空** ——
+//
+//	上游抖一下，页面上的余额就从真实值掉成 0，今日消耗也跟着归零 ——
+//	用户会以为积分凭空没了。旧数字至少还是上一次的真值，
+//	下一轮刷新自然就更新了。
+func TestMinimaxKeepsLastBalanceWhenQueryFails(t *testing.T) {
+	fail := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(r.URL.Path, "credit/details"):
+			if fail {
+				w.WriteHeader(500)
+				_, _ = w.Write([]byte(`{"error":"upstream boom"}`))
+				return
+			}
+			w.WriteHeader(200)
+			_, _ = w.Write([]byte(`{"base_resp":{"status_code":0},"data":{"details":[` +
+				`{"remaining_amount":"100.00"}],"total_count":1}}`))
+		case strings.Contains(r.URL.Path, "signin/status"):
+			w.WriteHeader(200)
+			_, _ = w.Write([]byte(`{"base_resp":{"status_code":0},"data":{"days":[` +
+				`{"day_no":1,"status":3,"points":20,"is_today":true}]}}`))
+		default:
+			w.WriteHeader(200)
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	m := minimaxDailyManager(t, server)
+	if _, err := m.Credits(context.Background(), "a1"); err != nil {
+		t.Fatalf("首次刷新失败: %v", err)
+	}
+	if got := minimaxDailyUsage(m).Remaining; got != 100 {
+		t.Fatalf("首次剩余 = %v, want 100", got)
+	}
+
+	// 余额查询失败 —— 签到仍成功。
+	fail = true
+	if _, err := m.Credits(context.Background(), "a1"); err != nil {
+		t.Fatalf("余额失败时不该整个失败（签到还是好的）: %v", err)
+	}
+	usage := minimaxDailyUsage(m)
+	if !usage.Known {
+		t.Fatal("余额该保留上一次的值，而不是变成未知")
+	}
+	if usage.Remaining != 100 {
+		t.Fatalf("余额查询失败后剩余 = %v, want 100（要保留上次的真值）", usage.Remaining)
+	}
+}
+
 // ⚠️ **基线必须落在账号上** ——
 //
 //	基线建不出来（余额算不出）时，今日消耗恒为 0，

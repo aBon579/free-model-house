@@ -28,11 +28,12 @@ type Account struct {
 	// AutoClaimAt 是 UTC+8 的每日领取时刻（"HH:MM"），空 = 该账号不自动领取。
 	// 旧版是一个"全部渠道"总开关，没有"什么时候领"的概念；每个上游的刷新点不同，
 	// 所以时刻必须落在账号上。
-	AutoClaimAt   string   `json:"autoClaimAt,omitempty"`
-	Credits       *Credits `json:"credits,omitempty"`
-	Error         string   `json:"error,omitempty"`
-	CooldownUntil int64    `json:"cooldownUntil,omitempty"`
-	// ModelCooldowns 只阻塞对应的上游模型，不阻塞账号里的其他模型。
+	AutoClaimAt string   `json:"autoClaimAt,omitempty"`
+	Credits     *Credits `json:"credits,omitempty"`
+	Error       string   `json:"error,omitempty"`
+	// CooldownUntil / ModelCooldowns 是**遗留字段**：旧版本用它做本地冷却，
+	// 现已不再写入 —— 只为清掉旧数据（RecordSuccess / Reset）和快照兼容而保留。
+	CooldownUntil  int64            `json:"cooldownUntil,omitempty"`
 	ModelCooldowns map[string]int64 `json:"modelCooldowns,omitempty"`
 	// ClaimCooldownUntil / ClaimCooldownKind 只关**领取**这一件事。
 	//
@@ -56,13 +57,14 @@ type storedAccount struct {
 	Credential      Credential `json:"credential"`
 	Revision        int64      `json:"revision"`
 	ModelsRefreshAt int64      `json:"modelsRefreshAt,omitempty"`
-	// DailyBaseline 是"今日消耗"的基线 —— 今天零点那一刻的**累计**已用量。
+	// DailyBaseline 是"今日消耗"的基线 —— 今天零点那一刻的**剩余**积分。
 	//
 	// ⚠️ **为什么要有它** ——
 	//
-	//	上游只报**累计**已用（从账号创建算起），没有"今日"这一说。
-	//	今日消耗 = 今天的累计已用 − 今天零点的累计已用。
-	//	基线带日期，跨天自动失效（于是消耗从 0 重新累积）。
+	//	上游报的"累计已用"口径不可靠，今日消耗改用剩余的日差值：
+	//	今日消耗 = 今天零点的剩余 − 现在的剩余。
+	//	基线带日期，跨天自动重置（消耗从 0 重新累积）；
+	//	领取成功的增量会补进基线（否则今天的花费会被领取冲掉）。
 	//
 	// ⚠️ **没有基线时今日消耗 = 0** —— 刚加的账号没有基线，
 	//	报 0 比报一个假的巨大数字诚实。
@@ -865,6 +867,15 @@ func (m *Manager) Credits(ctx context.Context, id string) (Credits, error) {
 		return credits, err
 	}
 	err = m.updateAccount(a, func(v *storedAccount) {
+		// ⚠️ **这一轮没查到余额时，别把旧数据清空** ——
+		//
+		//	上游偶发失败一次（网络抖、上游限流），页面上的余额就从真实值
+		//	掉成 0，今日消耗也跟着归零 —— 用户会以为积分凭空没了。
+		//	旧数字至少还是上一次的真值，等下一轮刷新自然就更新了。
+		//	（余额为 0 和"没查到"是两回事：前者是解析出了 0，后者是压根没数据。）
+		if len(credits.Balances) == 0 && v.Credits != nil && len(v.Credits.Balances) > 0 {
+			credits.Balances = v.Credits.Balances
+		}
 		v.Credits = &credits
 		v.Error = ""
 		m.syncDailyBaseline(v, credits)
@@ -992,6 +1003,8 @@ func (m *Manager) Claim(ctx context.Context, id, campaignID string) ([]ClaimResu
 		m.noteClaimFailure(a, err)
 		return nil, err
 	}
+	// 领取前的剩余 —— 用来算这次领取的增量（领取后剩余会推高）。
+	_, remainingBefore, _, _, knownBefore := sumBalance(&credits)
 	results := []ClaimResult{}
 	worst := claimHold{}
 	for _, campaign := range credits.Campaigns {
@@ -1020,9 +1033,20 @@ func (m *Manager) Claim(ctx context.Context, id, campaignID string) ([]ClaimResu
 	m.setClaimHold(a, worst)
 	fresh, ferr := adapter.Credits(ctx, cred)
 	if ferr == nil {
+		// 领取增量 = 领取后剩余 − 领取前剩余（不依赖上游回传"领了多少"）。
+		_, remainingAfter, _, _, knownAfter := sumBalance(&fresh)
+		claimDelta := 0.0
+		if knownBefore && knownAfter && remainingAfter > remainingBefore {
+			claimDelta = remainingAfter - remainingBefore
+		}
 		_ = m.updateAccount(a, func(v *storedAccount) {
 			v.Credits = &fresh
 			v.Error = ""
+			// ⚠️ **先补领取增量再同步基线** ——
+			//   同一天：增量补进基线，今天的消耗不被领取冲掉；
+			//   跨天：adjustBaselineForClaim 不动它，
+			//   syncDailyBaseline 把新剩余直接记成新基线，天然正确。
+			adjustBaselineForClaim(v, claimDelta, creditDay(time.Now()))
 			m.syncDailyBaseline(v, fresh)
 		})
 	}
@@ -1041,29 +1065,21 @@ func (m *Manager) Reset(id string) error {
 		v.ClaimCooldownUntil, v.ClaimCooldownKind = 0, ""
 	})
 }
-func (m *Manager) RecordFailure(id, model string, err error, delay time.Duration, accountWide bool) {
+
+// RecordFailure 只把上游的判决**展示**到账号错误字段上。
+//
+// ⚠️ 不做任何本地冷却 —— 上游拒绝才是唯一的判决，每次调用都如实转发，
+//
+//	上游说行就行，说不行就把不行原话递出去。本地预判拦截
+//	只会把还能用的号拦在门外（单账号渠道等于把渠道整个关掉）。
+//	遗留的冷却字段（旧版本写入的）由 RecordSuccess / Reset 清掉。
+func (m *Manager) RecordFailure(id, model string, err error) {
 	a, e := m.account(id)
 	if e != nil {
 		return
 	}
 	_ = m.updateAccount(a, func(v *storedAccount) {
 		v.Error = err.Error()
-		if delay <= 0 {
-			return
-		}
-		until := time.Now().Add(delay).UnixMilli()
-		if accountWide {
-			if until > v.CooldownUntil {
-				v.CooldownUntil = until
-			}
-			return
-		}
-		if v.ModelCooldowns == nil {
-			v.ModelCooldowns = make(map[string]int64)
-		}
-		if until > v.ModelCooldowns[model] {
-			v.ModelCooldowns[model] = until
-		}
 	})
 }
 func (m *Manager) RecordSuccess(id, model string) {
@@ -1073,21 +1089,18 @@ func (m *Manager) RecordSuccess(id, model string) {
 	}
 	_ = m.updateAccount(a, func(v *storedAccount) {
 		v.Error = ""
+		// 冷却已废除，但旧版本写进数据库的遗留值还在：成功一次就全部清掉，
+		// 别让界面还挂着"冷却至"的旧告示。
 		v.CooldownUntil = 0
-		delete(v.ModelCooldowns, model)
-		if len(v.ModelCooldowns) == 0 {
-			v.ModelCooldowns = nil
-		}
+		v.ModelCooldowns = nil
 	})
 }
 
 func (m *Manager) Candidates(provider, model, accountID string) []Account {
 	s := m.Snapshot()
 	out := []Account{}
-	now := time.Now().UnixMilli()
 	for _, a := range s.Accounts {
-		if a.Provider != provider || !a.Enabled || (accountID != "" && a.ID != accountID) ||
-			a.CooldownUntil > now || a.ModelCooldowns[model] > now {
+		if a.Provider != provider || !a.Enabled || (accountID != "" && a.ID != accountID) {
 			continue
 		}
 		disabled := false
@@ -1160,7 +1173,7 @@ func (m *Manager) Prepare(ctx context.Context, id string, in Inference) (Prepare
 
 func (m *Manager) HTTPClient() *http.Client { return m.client }
 
-const qoderModelsRefreshInterval = 30 * time.Minute
+const creditModelsRefreshInterval = 30 * time.Minute
 
 // creditBalanceRefreshInterval 是后台刷新**余额**的间隔。
 //
@@ -1178,9 +1191,18 @@ func (m *Manager) Run(ctx context.Context) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	lastBalance := time.Time{}
+	lastDay := creditDay(time.Now())
 	for {
 		m.autoClaim(ctx)
 		m.refreshModelCatalogs(ctx)
+		// ⚠️ **零点重置** —— 分钟循环发现换了日期就立刻刷一遍余额：
+		//   新一天第一次刷新会把"当时的剩余"记成今日基线，
+		//   今日消耗从 0 重新起算（不等下一个 10 分钟刷新点）。
+		//   刷新失败也没关系 —— 后续刷新 / 领取仍会补建基线。
+		if day := creditDay(time.Now()); day != lastDay {
+			lastDay = day
+			go m.refreshBalances(ctx)
+		}
 		// ⚠️ **定期刷新余额** —— 让首页的「今日消耗」自己走起来。
 		if time.Since(lastBalance) >= creditBalanceRefreshInterval {
 			lastBalance = time.Now()
@@ -1226,16 +1248,23 @@ func (m *Manager) refreshBalances(ctx context.Context) {
 	}
 }
 
+// refreshModelCatalogs 周期刷新所有启用账号的模型目录。
+//
+// ⚠️ 曾经只刷 Qoder —— TRAE 只在登录时拉一次目录，
+//
+//	那次要是失败了，账号就一直是空目录（所有模型报"该账号没有此模型"），
+//	直到用户手点「刷新列表」才恢复。目录刷新失败只保留旧清单，
+//	不影响推理，所以对所有 credit 渠道周期刷是安全的。
 func (m *Manager) refreshModelCatalogs(ctx context.Context) {
 	m.mu.RLock()
 	s := m.copyLocked()
 	m.mu.RUnlock()
-	cutoff := time.Now().Add(-qoderModelsRefreshInterval).UnixMilli()
+	cutoff := time.Now().Add(-creditModelsRefreshInterval).UnixMilli()
 	for _, a := range s.Accounts {
 		if ctx.Err() != nil {
 			return
 		}
-		if !a.Enabled || (a.Provider != "qoder" && a.Provider != "qodercn") || a.ModelsRefreshAt > cutoff {
+		if !a.Enabled || a.ModelsRefreshAt > cutoff {
 			continue
 		}
 		jobCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
