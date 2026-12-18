@@ -99,6 +99,15 @@ const (
 	// minimaxCreditPageSize 是积分明细每页的条数（网页端用的就是 20）。
 	minimaxCreditPageSize = 20
 
+	// minimaxCreditMaxPages 是积分明细最多翻几页。
+	//
+	// ⚠️ 不是"要翻多少页"，而是"最多允许翻多少页" ——
+	//
+	//	上游要是返回了畸形页数（总条数说很大、每页都返回满），无限翻下去
+	//	就是卡死在这里：首页一直转圈，每一次翻页还都是一次上游请求。
+	//	超限时用已取到的部分继续 —— 少算比卡死好。
+	minimaxCreditMaxPages = 20
+
 	// minimaxDefaultMaxTokens 是没有输出预算时的兜底值。
 	//
 	// ⚠️ 不能留 0 —— 0 在 Anthropic 形状里是"一个 token 都不给"。
@@ -567,20 +576,11 @@ func (a *minimaxAdapter) Credits(ctx context.Context, c Credential) (Credits, er
 	}
 	warnings := []string{}
 
-	payload, status, err := a.call(ctx, http.MethodGet, a.apiHost+minimaxCreditPath+"?page_number=1&page_size="+strconv.Itoa(minimaxCreditPageSize)+"&include_expired=true", minimaxCloudHeaders(c, nil), nil, "")
-	switch {
-	case err != nil:
-		warnings = append(warnings, "积分余额查询失败："+err.Error())
-	default:
-		if herr := minimaxHTTPError(status, payload); herr != nil {
-			warnings = append(warnings, "积分余额查询失败："+herr.Error())
-		} else if be := minimaxBaseError(payload); be != nil {
-			warnings = append(warnings, "积分余额查询失败："+be.Error())
-		} else if balance, ok := minimaxCreditBalance(payload); ok {
-			out.Balances = append(out.Balances, balance)
-		} else {
-			warnings = append(warnings, "积分余额响应格式无法解析")
-		}
+	balance, berr := a.creditBalance(ctx, c)
+	if berr == nil {
+		out.Balances = append(out.Balances, balance)
+	} else {
+		warnings = append(warnings, "积分余额查询失败："+berr.Error())
 	}
 
 	campaign, cerr := a.signin(ctx, c)
@@ -611,8 +611,20 @@ func (a *minimaxAdapter) Credits(ctx context.Context, c Credential) (Credits, er
 //	（当场调上游、响应直接回页面）看起来一切正常。
 //
 //	所以这里给**统一入口**，三个端点都走它。
-func minimaxPayload(m map[string]any) map[string]any {
+//
+// ⚠️ **要报目标字段名** ——
+//
+//	剥壳不能盲目剥：某一层里同时有要取的字段（如 `details`）和一个
+//	同名的业务对象（如 `result`）时，多剥一层就把字段弄丢了。
+//	所以剥到**含目标字段的那一层**就停。
+func minimaxPayload(m map[string]any, keys ...string) map[string]any {
 	for i := 0; i < 4; i++ {
+		// 当前层已经有要的东西了 —— 别再剥。
+		for _, key := range keys {
+			if _, ok := m[key]; ok {
+				return m
+			}
+		}
 		var next map[string]any
 		for _, key := range []string{"data", "Data", "Result", "result"} {
 			if obj, ok := m[key].(map[string]any); ok {
@@ -628,6 +640,112 @@ func minimaxPayload(m map[string]any) map[string]any {
 	return m
 }
 
+// creditBalance 查积分余额，明细**逐页取完**。
+//
+// ⚠️ **必须取完所有页** ——
+//
+//	上游的 `total_count` 是明细的总条数，网页端按"加载更多"逐页翻。
+//	只取第一页的话，积分包一多（每天签到 7 天 + 各种赠送，很容易过 20 个）
+//	后面的包就漏了 —— 余额偏小，今日消耗跟着偏大。
+//
+// ⚠️ **页数有上限，且要认得出"翻不动了"** ——
+//
+//	上游要是返回了畸形页数（一直说"还有下一页"），不能无限翻下去：
+//	卡死在这里 = 首页一直转圈，而且每一次翻页都是一次上游请求。
+//	超限时用已取到的部分继续 —— 少算比卡死好。
+//
+// ⚠️ **同一页被返回两次时要停** ——
+//
+//	万一上游不认 `page_number` 这个参数（参数被忽略），第二页拿到的
+//	还是第一页那份明细。不做检测的话，同一批包会被**累加两次**，
+//	余额直接翻倍 —— 比漏算还糟。
+func (a *minimaxAdapter) creditBalance(ctx context.Context, c Credential) (Balance, error) {
+	details := []any{}
+	fetched := 0
+	total := 0
+	var lastPage string
+	for page := 1; page <= minimaxCreditMaxPages; page++ {
+		endpoint := a.apiHost + minimaxCreditPath +
+			"?page_number=" + strconv.Itoa(page) +
+			"&page_size=" + strconv.Itoa(minimaxCreditPageSize) +
+			"&include_expired=true"
+		payload, status, err := a.call(ctx, http.MethodGet, endpoint, minimaxCloudHeaders(c, nil), nil, "")
+		if err != nil {
+			return Balance{}, err
+		}
+		if herr := minimaxHTTPError(status, payload); herr != nil {
+			return Balance{}, herr
+		}
+		if be := minimaxBaseError(payload); be != nil {
+			return Balance{}, be
+		}
+		data := minimaxPayload(payload, "details", "total_count")
+		items, ok := data["details"].([]any)
+		if !ok {
+			// 第一页就没有明细 ⇒ 响应形状不对，直接报错。
+			if fetched == 0 {
+				return Balance{}, errors.New("MiniMax Code 积分余额响应格式无法解析")
+			}
+			break
+		}
+		if len(items) == 0 {
+			break
+		}
+		// 同一份明细又来了一遍 ⇒ 上游没在翻页，别把它累加第二次。
+		fingerprint := minimaxDetailsFingerprint(items)
+		if page > 1 && fingerprint == lastPage {
+			break
+		}
+		lastPage = fingerprint
+		details = append(details, items...)
+		fetched += len(items)
+		if n := minimaxIntOf(data["total_count"]); n > 0 {
+			total = n
+		}
+		// ⚠️ **终止以 `total_count` 为准** ——
+		//
+		//	"这一页没满"不能当终止条件：上游可能不认 `page_size`，
+		//	于是每页只给几条，明明还有下一页也会被当成"取完了"。
+		//	只有 `total_count` 说取够了，或者这一页是空的，才是真的取完。
+		if total > 0 {
+			if fetched >= total {
+				break
+			}
+		} else if len(items) < minimaxCreditPageSize {
+			// 没有总数可依 —— 只能靠"这页没满"猜。猜错的后果是多翻几页，
+			//	而多翻几页的最坏情况被下面的重复页检测兜住。
+			break
+		}
+	}
+	balance, ok := minimaxCreditBalance(map[string]any{
+		"details":     details,
+		"total_count": total,
+	})
+	if !ok {
+		return Balance{}, errors.New("MiniMax Code 积分余额响应格式无法解析")
+	}
+	return balance, nil
+}
+
+// minimaxDetailsFingerprint 给一页明细算个指纹，用来认出"翻页没生效"。
+//
+//	只取能区分两页的字段（包类型 + 额度 + 到期时间）——
+//	指纹必须稳：同样的内容必须算出同样的指纹。
+func minimaxDetailsFingerprint(items []any) string {
+	var b strings.Builder
+	for _, item := range items {
+		e := Object(item)
+		for _, key := range []string{"credit_type", "granted_amount", "remaining_amount", "consumed_amount", "granted_at_ms", "expire_at_ms"} {
+			b.WriteString(key)
+			b.WriteByte('=')
+			b.WriteString(fmt.Sprintf("%v", e[key]))
+			b.WriteByte(';')
+		}
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
 // minimaxCreditBalance 解析积分余额。
 //
 // ⚠️ **余额 = Σ `details[].remaining_amount`**（各包剩余之和）。
@@ -636,7 +754,7 @@ func minimaxPayload(m map[string]any) map[string]any {
 //	余额为 0 时 details 整个缺失、total_count 恰好也是 0，
 //	两者在数值上偶然重合，写成"total_count 就是余额"不会被测出来。
 func minimaxCreditBalance(payload map[string]any) (Balance, bool) {
-	data := minimaxPayload(payload)
+	data := minimaxPayload(payload, "details", "total_count")
 	details, ok := data["details"].([]any)
 	if !ok {
 		// 缺 details ⇒ 余额 0（真的为 0）—— 但要先确认形状对得上。
@@ -651,7 +769,7 @@ func minimaxCreditBalance(payload map[string]any) (Balance, bool) {
 	var expiry int64
 	for _, item := range details {
 		e := Object(item)
-		if v := minimaxAmount(e["remaining_amount"]); v != nil {
+		if v := minimaxRemainingAmount(e["remaining_amount"]); v != nil {
 			remaining += *v
 		}
 		if v := minimaxAmount(e["granted_amount"]); v != nil {
@@ -698,40 +816,38 @@ func (a *minimaxAdapter) signin(ctx context.Context, c Credential) (Campaign, er
 
 // minimaxAmount 解析上游的金额字段。
 //
-// ⚠️ **这些字段是带千分位逗号的字符串**，例如 "1,234.50" ——
+// ⚠️ **这些字段可能是带千分位逗号的字符串**，例如 "1,234.50" ——
 //
 //	`strconv.ParseFloat` 直接吃不下逗号，会静默解析失败，
 //	于是这个包的剩余被当成"没有数据"，余额越算越少。
-//
-// ⚠️ **负数要按 0 算** ——
-//
-//	上游的剩余可能是 "-12.30"（欠费/过期包冲抵），
-//	这种包不参与"剩余"求和，否则整个余额会被拉成负数。
 func minimaxAmount(v any) *float64 {
 	switch n := v.(type) {
-	case float64:
-		if n < 0 {
-			return nil
-		}
-		return &n
-	case json.Number:
-		f, err := n.Float64()
-		if err != nil || f < 0 {
-			return nil
-		}
-		return &f
 	case string:
 		s := strings.TrimSpace(strings.ReplaceAll(n, ",", ""))
 		if s == "" {
 			return nil
 		}
 		f, err := strconv.ParseFloat(s, 64)
-		if err != nil || f < 0 {
+		if err != nil {
 			return nil
 		}
 		return &f
 	}
-	return nil
+	return Number(v)
+}
+
+// minimaxRemainingAmount 解析"剩余"字段。
+//
+// ⚠️ **负数按 0 算** ——
+//
+//	上游的剩余可能是 "-12.30"（欠费 / 过期包冲抵），
+//	这种包不参与"剩余"求和，否则整个余额会被拉成负数。
+func minimaxRemainingAmount(v any) *float64 {
+	f := minimaxAmount(v)
+	if f == nil || *f < 0 {
+		return nil
+	}
+	return f
 }
 
 // minimaxSigninCampaign 解析签到面板。
@@ -740,7 +856,7 @@ func minimaxAmount(v any) *float64 {
 //
 //	不能用"没有可领项"反推（那会把"今天还没到点"说成"已经领过了"）。
 func minimaxSigninCampaign(payload map[string]any) (Campaign, bool) {
-	data := minimaxPayload(payload)
+	data := minimaxPayload(payload, "days")
 	days := Array(data["days"])
 	if len(days) == 0 {
 		return Campaign{}, false
@@ -794,7 +910,7 @@ func (a *minimaxAdapter) Claim(ctx context.Context, c Credential, id string) (Cl
 		out.Message = "领取未确认成功，请先查询签到状态；未自动重试"
 		return out, be
 	}
-	data := minimaxPayload(payload)
+	data := minimaxPayload(payload, "claim_result")
 	// ⚠️ 幂等判据是 `claim_result`（2 = 已领过），**不是** HTTP 状态码 ——
 	// 重复领取同样返回 200。
 	switch minimaxIntOf(data["claim_result"]) {

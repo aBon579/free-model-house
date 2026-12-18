@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -542,7 +543,7 @@ func TestMinimaxCreditBalanceReadsDataEnvelope(t *testing.T) {
 	nested, ok := minimaxCreditBalance(map[string]any{
 		"base_resp": map[string]any{"status_code": float64(0)},
 		"data": map[string]any{
-			"details":    []any{map[string]any{"remaining_amount": "120.25", "granted_amount": "200.00", "consumed_amount": "79.75"}},
+			"details":     []any{map[string]any{"remaining_amount": "120.25", "granted_amount": "200.00", "consumed_amount": "79.75"}},
 			"total_count": float64(1),
 		},
 	})
@@ -568,13 +569,24 @@ func TestMinimaxCreditBalanceReadsDataEnvelope(t *testing.T) {
 //
 //	`strconv.ParseFloat` 吃不下逗号，会静默失败，
 //	于是这个包的剩余被当成"没有数据"，余额越算越少。
-//	负数（欠费/过期包冲抵）按 0 算，不拉低总额。
+//
+// ⚠️ **负数的处理按字段分家** ——
+//
+//	"剩余"是负数（欠费 / 过期包冲抵）时按 0 算，不拉低总额；
+//	但"已用"是负数（退费）是**合法值**，要照原样计入 ——
+//	一处笼统地把负数丢掉，累计已用会凭空消失。
 func TestMinimaxAmountHandlesThousandsAndNegatives(t *testing.T) {
 	if v := minimaxAmount("1,234.50"); v == nil || *v != 1234.5 {
 		t.Fatalf("thousands separator = %#v, want 1234.5", v)
 	}
-	if v := minimaxAmount("-12.30"); v != nil {
-		t.Fatalf("a negative amount must not be counted: %#v", *v)
+	if v := minimaxAmount("-12.30"); v == nil || *v != -12.3 {
+		t.Fatalf("a negative consumed amount is a legal value: %#v", v)
+	}
+	if v := minimaxRemainingAmount("-12.30"); v != nil {
+		t.Fatalf("a negative remaining must not be counted: %#v", *v)
+	}
+	if v := minimaxRemainingAmount("20.00"); v == nil || *v != 20 {
+		t.Fatalf("remaining = %#v, want 20", v)
 	}
 	if v := minimaxAmount(""); v != nil {
 		t.Fatalf("an empty amount is not a number: %#v", *v)
@@ -593,6 +605,103 @@ func TestMinimaxAmountHandlesThousandsAndNegatives(t *testing.T) {
 	}
 	if balance.Remaining == nil || *balance.Remaining != 1000 {
 		t.Fatalf("remaining = %#v, want 1000", balance.Remaining)
+	}
+}
+
+// ⚠️ **积分明细要逐页取完** ——
+//
+//	上游的 `total_count` 是明细总条数。只取第一页的话，
+//	积分包一多（每天签到 7 天 + 各种赠送，很容易过 20 个）后面的包就漏了 ——
+//	余额偏小，今日消耗跟着偏大。
+func TestMinimaxCreditPagingFetchesEveryPage(t *testing.T) {
+	var pages []string
+	adapter, _ := minimaxTestAdapter(t, func(r *http.Request) (int, string) {
+		if !strings.Contains(r.URL.Path, minimaxCreditPath) {
+			return 200, `{"base_resp":{"status_code":0},"data":{"days":[]}}`
+		}
+		page := r.URL.Query().Get("page_number")
+		pages = append(pages, page)
+		switch page {
+		case "1":
+			return 200, `{"base_resp":{"status_code":0},"data":{"details":[` +
+				`{"remaining_amount":"100.00"},{"remaining_amount":"200.00"}],` +
+				`"total_count":4}}`
+		case "2":
+			return 200, `{"base_resp":{"status_code":0},"data":{"details":[` +
+				`{"remaining_amount":"300.00"},{"remaining_amount":"400.00"}],` +
+				`"total_count":4}}`
+		}
+		return 200, `{"base_resp":{"status_code":0},"data":{"details":[],"total_count":4}}`
+	})
+	balance, err := adapter.creditBalance(context.Background(), minimaxTestCredential())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if balance.Remaining == nil || *balance.Remaining != 1000 {
+		t.Fatalf("remaining = %#v, want 1000（两页都要算进去）", balance.Remaining)
+	}
+	if len(pages) != 2 || pages[0] != "1" || pages[1] != "2" {
+		t.Fatalf("该翻两页，实际翻了 %v", pages)
+	}
+}
+
+// ⚠️ **上游的页数畸形时不能无限翻** ——
+//
+//	一直说"还有下一页"而每页都返回满，不设上限就是卡死在这里：
+//	首页一直转圈，每一次翻页还都是一次上游请求。
+//	超限时用已取到的部分继续 —— 少算比卡死好。
+func TestMinimaxCreditPagingStopsAtLimit(t *testing.T) {
+	calls := 0
+	adapter, _ := minimaxTestAdapter(t, func(r *http.Request) (int, string) {
+		if !strings.Contains(r.URL.Path, minimaxCreditPath) {
+			return 200, `{"base_resp":{"status_code":0},"data":{"days":[]}}`
+		}
+		calls++
+		// 每页都返回满页，且每页内容都不一样 —— 上游像是永远还有下一页。
+		items := make([]string, 0, minimaxCreditPageSize)
+		for i := 0; i < minimaxCreditPageSize; i++ {
+			items = append(items, `{"remaining_amount":"10.00","expire_at_ms":`+strconv.Itoa(calls*1000+i)+`}`)
+		}
+		return 200, `{"base_resp":{"status_code":0},"data":{"details":[` +
+			strings.Join(items, ",") + `],"total_count":999999}}`
+	})
+	balance, err := adapter.creditBalance(context.Background(), minimaxTestCredential())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if balance.Remaining == nil || *balance.Remaining != 10*float64(calls*minimaxCreditPageSize) {
+		t.Fatalf("remaining = %#v, want %v", balance.Remaining, 10*float64(calls*minimaxCreditPageSize))
+	}
+	if calls != minimaxCreditMaxPages {
+		t.Fatalf("该在 %d 页停下，实际翻了 %d 页", minimaxCreditMaxPages, calls)
+	}
+}
+
+// ⚠️ **上游不认 `page_number` 时，同一份明细不能被累加两次** ——
+//
+//	参数被忽略的话，第二页拿到的还是第一页那份明细。
+//	不做检测的话同一批包会被加两遍，余额直接翻倍 —— 比漏算还糟。
+func TestMinimaxCreditPagingDoesNotDoubleCount(t *testing.T) {
+	calls := 0
+	adapter, _ := minimaxTestAdapter(t, func(r *http.Request) (int, string) {
+		if !strings.Contains(r.URL.Path, minimaxCreditPath) {
+			return 200, `{"base_resp":{"status_code":0},"data":{"days":[]}}`
+		}
+		calls++
+		// 每次都返回同一页 —— 上游根本没在翻页。
+		return 200, `{"base_resp":{"status_code":0},"data":{"details":[` +
+			`{"remaining_amount":"10.00"},{"remaining_amount":"20.00"}],` +
+			`"total_count":999999}}`
+	})
+	balance, err := adapter.creditBalance(context.Background(), minimaxTestCredential())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if balance.Remaining == nil || *balance.Remaining != 30 {
+		t.Fatalf("remaining = %#v, want 30（同一页不能被加两遍）", balance.Remaining)
+	}
+	if calls != 2 {
+		t.Fatalf("认出重复页就该停，实际请求了 %d 次", calls)
 	}
 }
 
@@ -816,6 +925,7 @@ func TestMinimaxMavisRequestsStayUnsigned(t *testing.T) {
 }
 
 // 独立向量锁算法：md5(秒 + 盐 + 请求体)。
+//
 //	期望值由本测试外部工具按 hashlib.md5 独立算出，不与实现共用代码。
 func TestMinimaxSignHexVector(t *testing.T) {
 	if got := minimaxSignHex("1700000000", "{}"); got != "b0c74b46e28053fb22e53239b1061505" {

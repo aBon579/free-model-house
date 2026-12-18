@@ -177,9 +177,9 @@ func TestMinimaxPayloadUnwrapsForEveryEndpoint(t *testing.T) {
 	payload := map[string]any{
 		"base_resp": map[string]any{"status_code": float64(0)},
 		"data": map[string]any{
-			"details":     []any{map[string]any{"remaining_amount": "100.00"}},
-			"total_count": float64(1),
-			"days":        []any{map[string]any{"day_no": float64(1), "status": float64(3), "is_today": true}},
+			"details":      []any{map[string]any{"remaining_amount": "100.00"}},
+			"total_count":  float64(1),
+			"days":         []any{map[string]any{"day_no": float64(1), "status": float64(3), "is_today": true}},
 			"claim_result": float64(1),
 		},
 	}
@@ -213,6 +213,30 @@ func TestMinimaxPayloadUnwrapsNested(t *testing.T) {
 	balance, ok := minimaxCreditBalance(deep)
 	if !ok || balance.Remaining == nil || *balance.Remaining != 42 {
 		t.Fatalf("嵌套两层没剥开: ok=%v %#v", ok, balance)
+	}
+}
+
+// ⚠️ **同层既有目标字段、又有一个叫 `result` 的业务对象时，不许多剥** ——
+//
+//	剥壳是"有 data/result 就剥一层"。要是这一层里同时有要取的 `details`
+//	和一个同名的业务对象，多剥一层就把 `details` 弄丢了 ——
+//	症状还是那个静默的 0。
+func TestMinimaxPayloadStopsAtLayerHoldingTheField(t *testing.T) {
+	payload := map[string]any{
+		"base_resp": map[string]any{"status_code": float64(0)},
+		"data": map[string]any{
+			"details":     []any{map[string]any{"remaining_amount": "77.00"}},
+			"total_count": float64(1),
+			// 同一层里还有别的业务对象 —— 但目标字段就在这一层，不能再剥。
+			"result": map[string]any{"something": "else"},
+		},
+	}
+	balance, ok := minimaxCreditBalance(payload)
+	if !ok {
+		t.Fatal("balance not parsed")
+	}
+	if balance.Remaining == nil || *balance.Remaining != 77 {
+		t.Fatalf("remaining = %#v, want 77（不该被多剥一层）", balance.Remaining)
 	}
 }
 
