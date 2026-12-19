@@ -1,0 +1,29 @@
+[
+  {
+    "signedPath": "/minimax-cloud/api/v1/signin/claim?timezone_id=Asia%2FShanghai&device_platform=web&biz_id=3&app_id=3001&version_code=22201&unix=1797654752796&timezone_offset=-480&sys_language=zh&lang=zh&device_id=0&client=desktop&region=cn&is_desktop=1",
+    "yyBody": "{}",
+    "bodyText": "{}",
+    "nowMs": 1797654752796,
+    "yy": "581980643f3858f724e17ae83e844ff3",
+    "xSignature": "31bc91743ca554332a8e791d8b3c8c3d",
+    "xTimestamp": "1797654752"
+  },
+  {
+    "signedPath": "/minimax-cloud/api/v1/signin/status?timezone_id=Asia%2FShanghai&device_platform=web&biz_id=3&app_id=3001&version_code=22201&unix=1797654753000&timezone_offset=-480&sys_language=zh&lang=zh&device_id=0&client=desktop&region=cn&is_desktop=1",
+    "yyBody": "{}",
+    "bodyText": "",
+    "nowMs": 1797654753000,
+    "yy": "69a5d19ed9744ffd624400ab5eee72d3",
+    "xSignature": "9ab5c7794ea354353d8cf23470e9f04f",
+    "xTimestamp": "1797654753"
+  },
+  {
+    "signedPath": "/minimax-cloud/api/v1/credit/details?page_number=1&page_size=20&include_expired=true&device_platform=web&biz_id=3&app_id=3001&version_code=22201&unix=1797654753500&timezone_offset=-480&sys_language=zh&lang=zh&device_id=0&client=desktop&region=cn&is_desktop=1",
+    "yyBody": "{}",
+    "bodyText": "",
+    "nowMs": 1797654753500,
+    "yy": "637db832996ce66c50705794963dc854",
+    "xSignature": "9ab5c7794ea354353d8cf23470e9f04f",
+    "xTimestamp": "1797654753"
+  }
+]

@@ -96,6 +96,29 @@ const (
 	//	「invalid signature」，这个症状字符串就是排障入口。
 	minimaxSignSalt = "I*7Cf%WZ#S&%1RlZJ&C2"
 
+	// minimaxYYSuffix 是 `yy` 头公式的尾串，同样是客户端里的公开常量。
+	minimaxYYSuffix = "ooui"
+
+	// minimaxYYSalt 是 `yy` 头公式里的固定盐（客户端 YY_SUFFIX）。
+	minimaxYYSalt = "ooui"
+
+	// 客户端上报身份用的固定参数。
+	//
+	// ⚠️ **不带这些，签到会"假成功"** ——
+	//
+	//	上游看的是「这是不是客户端发来的请求」：query 里没有这组
+	//	客户端身份参数、头里没有 `yy`，它就当这是第三方脚本，
+	//	回一个 claim_result=1（成功）+ points=400 糊弄过去，
+	//	**但账上一分不加** —— 面板仍显示"可领取"，余额纹丝不动。
+	//	（2026-12 实测：补齐后同一次领取剩余从 268.46 变成 668.46。）
+	//
+	//	这些值全部取自桌面客户端 3.1.26 的打包产物。
+	minimaxClientPlatform = "web"
+	minimaxClientBizID    = "3"
+	minimaxClientAppID    = "3001"
+	minimaxClientVerCode  = "22201"
+	minimaxClientName     = "desktop"
+
 	// minimaxCreditPageSize 是积分明细每页的条数（网页端用的就是 20）。
 	minimaxCreditPageSize = 20
 
@@ -674,11 +697,16 @@ func (a *minimaxAdapter) creditBalance(ctx context.Context, c Credential) (Balan
 	total := 0
 	var lastPage string
 	for page := 1; page <= minimaxCreditMaxPages; page++ {
-		endpoint := a.apiHost + minimaxCreditPath +
-			"?page_number=" + strconv.Itoa(page) +
-			"&page_size=" + strconv.Itoa(minimaxCreditPageSize) +
-			"&include_expired=true"
-		payload, status, err := a.call(ctx, http.MethodGet, endpoint, minimaxCloudHeaders(c, nil), nil, "")
+		now := time.Now()
+		// ⚠️ 带客户端身份参数的**完整路径**（含 query）——
+		//
+		//	它同时用于发请求的 URL 和 `yy` 头里的 signedPath，两者必须逐字节一致。
+		signedPath := minimaxClientPath(minimaxCreditPath+
+			"?page_number="+strconv.Itoa(page)+
+			"&page_size="+strconv.Itoa(minimaxCreditPageSize)+
+			"&include_expired=true", now, "")
+		endpoint := a.apiHost + signedPath
+		payload, status, err := a.call(ctx, http.MethodGet, endpoint, minimaxSignedHeaders(c, signedPath, nil, now), nil, "")
 		if err != nil {
 			return Balance{}, err
 		}
@@ -805,8 +833,12 @@ func minimaxCreditBalance(payload map[string]any) (Balance, bool) {
 
 // signin 查签到面板。
 func (a *minimaxAdapter) signin(ctx context.Context, c Credential) (Campaign, error) {
-	endpoint := a.apiHost + minimaxSigninStatusPath + "?timezone_id=" + url.QueryEscape(minimaxTimezone)
-	payload, status, err := a.call(ctx, http.MethodGet, endpoint, minimaxCloudHeaders(c, nil), nil, "")
+	now := time.Now()
+	// ⚠️ 带客户端身份参数的完整路径（同时用于 URL 与 yy 头的 signedPath）。
+	signedPath := minimaxClientPath(minimaxSigninStatusPath+
+		"?timezone_id="+url.QueryEscape(minimaxTimezone), now, "")
+	endpoint := a.apiHost + signedPath
+	payload, status, err := a.call(ctx, http.MethodGet, endpoint, minimaxSignedHeaders(c, signedPath, nil, now), nil, "")
 	if err != nil {
 		return Campaign{}, err
 	}
@@ -905,8 +937,17 @@ func (a *minimaxAdapter) Claim(ctx context.Context, c Credential, id string) (Cl
 	if err := a.Validate(c); err != nil {
 		return out, err
 	}
-	endpoint := a.apiHost + minimaxSigninClaimPath + "?timezone_id=" + url.QueryEscape(minimaxTimezone)
-	payload, status, err := a.call(ctx, http.MethodPost, endpoint, minimaxCloudHeaders(c, []byte("{}")), []byte("{}"), "application/json")
+	// ⚠️ **这里必须带客户端身份参数 + `yy` 头** ——
+	//
+	//	缺了它们，上游会回一个**假成功**：claim_result=1（成功）、
+	//	points=400，账上一分不加，面板还是"可领取"。
+	//	（2026-12 实测：补齐后同一次领取剩余从 268.46 变成 668.46。）
+	now := time.Now()
+	body := []byte("{}")
+	signedPath := minimaxClientPath(minimaxSigninClaimPath+
+		"?timezone_id="+url.QueryEscape(minimaxTimezone), now, "")
+	endpoint := a.apiHost + signedPath
+	payload, status, err := a.call(ctx, http.MethodPost, endpoint, minimaxSignedHeaders(c, signedPath, body, now), body, "application/json")
 	if err != nil {
 		out.Message = "领取未确认成功，请先查询签到状态；未自动重试"
 		return out, err
@@ -1302,6 +1343,11 @@ func (a *minimaxAdapter) call(ctx context.Context, method, endpoint string, head
 //
 // 盐是网页端打包产物里的公开常量；md5 只作请求防篡改，不是凭据。
 // `/mavis/*`（推理、模型目录）不走这条网关，**不带**这两个头（实测同样放行到鉴权层）。
+//
+// ⚠️ **signedPath 必须含完整 query** —— 客户端的 yy 头是把
+//
+//	「路径 + query」整体编码后参与计算的；只把路径算进去，
+//	yy 就对不上，上游照样不记账。
 func minimaxCloudHeaders(c Credential, body []byte) map[string]string {
 	headers := map[string]string{"Authorization": "Bearer " + c.Text("accessToken", "access_token")}
 	sec := strconv.FormatInt(time.Now().Unix(), 10)
@@ -1312,6 +1358,93 @@ func minimaxCloudHeaders(c Credential, body []byte) map[string]string {
 	headers["x-timestamp"] = sec
 	headers["x-signature"] = minimaxSignHex(sec, payload)
 	return headers
+}
+
+// minimaxSignedHeaders 算带 `yy` 头的完整业务请求头。
+//
+// ⚠️ **yy 是签到能记账的关键** ——
+//
+//	客户端（桌面端 native 通道）给每个 `/minimax-cloud/*` 请求都带三个头：
+//	`yy`、`x-timestamp`、`x-signature`。yy 的公式是
+//
+//	md5(encodeURIComponent(signedPath) + "_" + yyBody + md5(now毫秒) + "ooui")
+//
+//	其中 signedPath 是**带 query 的完整路径**，yyBody 是请求体 JSON
+//	（无体时 "{}"），now 是毫秒时间戳。
+//
+//	少了 yy（或者 query 里少了客户端身份参数），上游会回
+//	claim_result=1（成功）却**不记账** —— 面板一直显示"可领取"，
+//	余额一分不变。这个假成功最难认，所以单独记一笔。
+func minimaxSignedHeaders(c Credential, signedPath string, body []byte, now time.Time) map[string]string {
+	headers := minimaxCloudHeaders(c, body)
+	payload := ""
+	if len(body) > 0 {
+		payload = string(body)
+	}
+	yyBody := payload
+	if yyBody == "" {
+		yyBody = "{}"
+	}
+	headers["yy"] = minimaxYYHex(signedPath, yyBody, now)
+	return headers
+}
+
+// minimaxYYHex 算 `yy` 头：md5(编码后的带查询路径 + "_" + 请求体 + md5(毫秒) + 尾串)。
+//
+// ⚠️ 中间那项是 **md5(毫秒时间戳字符串)** —— 不带盐，与 x-signature 不同。
+func minimaxYYHex(signedPath, yyBody string, now time.Time) string {
+	nowMS := strconv.FormatInt(now.UnixMilli(), 10)
+	sum := md5.Sum([]byte(url.QueryEscape(signedPath) + "_" + yyBody + minimaxMD5Hex(nowMS) + minimaxYYSuffix))
+	return hex.EncodeToString(sum[:])
+}
+
+// minimaxMD5Hex 算裸 md5（不带盐）—— `yy` 公式里那项时间戳摘要用它。
+func minimaxMD5Hex(s string) string {
+	sum := md5.Sum([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+// minimaxClientQuery 拼客户端身份参数（query string）。
+//
+// ⚠️ **这些参数不能省** —— 上游靠它们判断"请求来自客户端"。
+//
+//	缺了它们，签到接口会回一个**假成功**（claim_result=1、points=400），
+//	但账上一分不加，页面看到的现象是"点了签到，余额没变化"。
+//
+//	值取自桌面客户端 3.1.26 的打包产物。
+func minimaxClientQuery(now time.Time, userID string) url.Values {
+	if userID == "" {
+		userID = "0"
+	}
+	offset := -int(now.UTC().Sub(time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)).Hours()) * 60
+	return url.Values{
+		"device_platform": {minimaxClientPlatform},
+		"biz_id":          {minimaxClientBizID},
+		"app_id":          {minimaxClientAppID},
+		"version_code":    {minimaxClientVerCode},
+		"unix":            {strconv.FormatInt(now.UnixMilli(), 10)},
+		"timezone_offset": {strconv.FormatInt(int64(offset), 10)},
+		"sys_language":    {"zh"},
+		"lang":            {"zh"},
+		"device_id":       {"0"},
+		"user_id":         {userID},
+		"client":          {minimaxClientName},
+		"region":          {minimaxRegion},
+		"is_desktop":      {"1"},
+	}
+}
+
+// minimaxClientPath 把客户端身份参数挂到业务路径后面，返回**带 query 的完整路径**。
+//
+// ⚠️ 返回值要同时用于两处：发请求的 URL，以及 `yy` 头里的 signedPath ——
+//
+//	两者必须逐字节一致，否则 yy 对不上。
+func minimaxClientPath(path string, now time.Time, userID string) string {
+	q := minimaxClientQuery(now, userID)
+	if len(q) > 0 {
+		return path + "&" + q.Encode()
+	}
+	return path
 }
 
 // minimaxSignHex 算网关签名：md5(秒级时间戳 + 盐 + 请求体)。

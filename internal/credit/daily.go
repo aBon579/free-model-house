@@ -195,11 +195,16 @@ func (m *Manager) syncDailyBaseline(a *storedAccount, c Credits) {
 // adjustBaselineForClaim 把**领取带来的余额增量**补进今日基线。
 //
 // ⚠️ 为什么要补 —— 今日消耗 = 基线 − 当前剩余，
-//   领取推高了剩余，不补基线的话今天的花费会被冲掉（差值变负、钳成 0）。
+//
+//	领取推高了剩余，不补基线的话今天的花费会被冲掉（差值变负、钳成 0）。
+//
 // ⚠️ delta 用**领取前后两次余额查询的差**算出来（调用方负责），
-//   不依赖上游回传"领了多少"，口径永远和剩余一致。
+//
+//	不依赖上游回传"领了多少"，口径永远和剩余一致。
+//
 // ⚠️ 只在同一天且已有基线时生效 —— 跨天的领取由
-//   syncDailyBaseline 直接把新剩余记成基线，天然正确。
+//
+//	syncDailyBaseline 直接把新剩余记成基线，天然正确。
 func adjustBaselineForClaim(a *storedAccount, delta float64, day string) {
 	if delta <= 0 || a.DailyBaseline == nil || a.DailyBaseline.Day != day {
 		return
