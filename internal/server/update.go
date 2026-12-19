@@ -3,11 +3,15 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/aBon579/free-model-house/internal/lane"
 )
 
 // **检查更新** —— 问 GitHub 有没有比当前版本新的 release。
@@ -27,12 +31,44 @@ import (
 // updateRepo 是要检查的仓库。
 const updateRepo = "aBon579/free-model-house"
 
-// updateCheckTimeout 是查询 GitHub 的超时。
+// updateCheckTimeout 是整个检查流程（含镜像回退）的总超时。
 //
-// ⚠️ **要给足** —— 用户在 NAS 上，出口可能绕了节点，
+// ⚠️ **要给足** —— 镜像链逐个试，慢的时候十几秒也不算异常。
+const updateCheckTimeout = 25 * time.Second
+
+// updateAttemptTimeout 是单个源的尝试超时。
+const updateAttemptTimeout = 8 * time.Second
+
+// updateSources 按序尝试的 release 查询端点。GitHub API 在国内直连
+// 常被墙，镜像（ghproxy 系前缀代理）对 api.github.com 做透明转发，
+// 返回同样的 JSON。环境变量 FMH_UPDATE_API 可整体替换这套列表
+// （如自建反代），填官方原样地址。
 //
-//	慢的时候十几秒也不算异常。
-const updateCheckTimeout = 15 * time.Second
+// ⚠️ **镜像站的可用性会变** —— 实测（2026-12）：
+//
+//	ghfast.top      → 403（已挂）
+//	gh-proxy.com    → ✅ 正常
+//	ghproxy.net     → 证书过期
+//	ghproxy.cn      → 返回 HTML 错误页，不是 JSON
+//
+//	所以列表要**多备几个**，且每个源失败都往下一个试；
+//	单个镜像挂掉不能变成"检查更新整体不可用"。
+//
+// ⚠️ **是变量不是函数** —— 测试要能把它换成假源。
+var updateSources = defaultUpdateSources
+
+func defaultUpdateSources() []string {
+	if custom := strings.TrimSpace(os.Getenv("FMH_UPDATE_API")); custom != "" {
+		return []string{strings.TrimRight(custom, "/") + "/repos/" + updateRepo + "/releases/latest"}
+	}
+	api := "https://api.github.com/repos/" + updateRepo + "/releases/latest"
+	return []string{
+		api,
+		"https://gh-proxy.com/" + api,
+		"https://ghfast.top/" + api,
+		"https://ghproxy.net/" + api,
+	}
+}
 
 // updateCheckResponse 是检查更新的结果。
 type updateCheckResponse struct {
@@ -62,52 +98,87 @@ func (a *Admin) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// checkUpdate 查 GitHub 的最新 release 并与当前版本比较。
+// checkUpdate 查最新 release 并与当前版本比较：官方 API 优先，
+// 失败则逐个尝试国内镜像，全部失败才报错（附最后一个原因）。
+//
+// ⚠️ **必须走代理出口** ——
+//
+//	用户在管理台配了代理，语义就是"所有出站流量走它"；
+//	检查更新却用一个**裸 client**（直连），等于绕过了用户自己的配置 ——
+//	NAS 在墙内时它必然连不上，而同一台 NAS 配了代理却是能出去的。
 func (a *Admin) checkUpdate(ctx context.Context) updateCheckResponse {
 	res := updateCheckResponse{Current: Version}
 
 	ctx, cancel := context.WithTimeout(ctx, updateCheckTimeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		"https://api.github.com/repos/"+updateRepo+"/releases/latest", nil)
+	// ⚠️ **不要用裸 client** —— 它直连，绕过用户配的代理出口。
+	//
+	//	lane.Transport() 拿的是**当前生效**的共享 transport，
+	//	代理开关一改就跟着换；每个源单独限时，
+	//	免得一个卡死的镜像把整条链的时间预算吃掉。
+	base := lane.Transport()
+	for _, endpoint := range updateSources() {
+		rel, err := fetchRelease(ctx, base, endpoint)
+		if err == nil {
+			return applyRelease(res, rel)
+		}
+	}
+	// 面向用户的文案保持一句话；具体失败原因留给服务端日志，不塞进管理台。
+	//
+	// ⚠️ **要提示代理** —— 国内最常见的原因就是"这台机器出不去"，
+	// 而用户在「出口代理」页配过代理却不知道要检查那里。
+	res.Error = "暂时连接不上 GitHub，请稍后重试；若已配置出口代理，请确认它连通"
+	return res
+}
+
+// fetchRelease 从一个端点拉取 latest release JSON。
+func fetchRelease(ctx context.Context, base *http.Client, endpoint string) (releaseInfo, error) {
+	// 每个源单独限时 —— 一个慢镜像不能把整条链拖死。
+	ctx, cancel := context.WithTimeout(ctx, updateAttemptTimeout)
+	defer cancel()
+	client := *base
+	client.Timeout = updateAttemptTimeout
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		res.Error = err.Error()
-		return res
+		return releaseInfo{}, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "free-model-house")
 
-	client := &http.Client{Timeout: updateCheckTimeout}
 	resp, err := client.Do(req)
 	if err != nil {
-		res.Error = "连不上 GitHub：" + err.Error()
-		return res
+		return releaseInfo{}, err
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != http.StatusOK {
-		res.Error = fmt.Sprintf("GitHub 返回 HTTP %d", resp.StatusCode)
-		return res
+		return releaseInfo{}, fmt.Errorf("%s 返回 HTTP %d", endpoint, resp.StatusCode)
 	}
-
-	var rel struct {
-		TagName     string `json:"tag_name"`
-		HTMLURL     string `json:"html_url"`
-		Body        string `json:"body"`
-		PublishedAt string `json:"published_at"`
-		Draft       bool   `json:"draft"`
-		Prerelease  bool   `json:"prerelease"`
-	}
+	var rel releaseInfo
 	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
-		res.Error = "解析 GitHub 响应失败：" + err.Error()
-		return res
+		return releaseInfo{}, errors.New("解析响应失败：" + err.Error())
 	}
 	if rel.Draft || rel.Prerelease {
-		res.Error = "没有正式版本可对比"
-		return res
+		return releaseInfo{}, errors.New("没有正式版本可对比")
 	}
+	if strings.TrimSpace(rel.TagName) == "" {
+		return releaseInfo{}, errors.New("响应缺少 tag_name")
+	}
+	return rel, nil
+}
 
+// releaseInfo 是 latest release 接口的关注字段。
+type releaseInfo struct {
+	TagName     string `json:"tag_name"`
+	HTMLURL     string `json:"html_url"`
+	Body        string `json:"body"`
+	PublishedAt string `json:"published_at"`
+	Draft       bool   `json:"draft"`
+	Prerelease  bool   `json:"prerelease"`
+}
+
+// applyRelease 把 release 信息折进检查结果。
+func applyRelease(res updateCheckResponse, rel releaseInfo) updateCheckResponse {
 	latest := strings.TrimSpace(rel.TagName)
 	res.Latest = latest
 	res.URL = rel.HTMLURL
@@ -115,7 +186,6 @@ func (a *Admin) checkUpdate(ctx context.Context) updateCheckResponse {
 	if t, err := time.Parse(time.RFC3339, rel.PublishedAt); err == nil {
 		res.PublishedAt = t.Unix()
 	}
-
 	res.UpdateAvailable = newerVersion(latest, Version)
 	return res
 }

@@ -1,4 +1,4 @@
-﻿import { useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Globe, ShieldCheck, Waypoints, XCircle } from 'lucide-react'
 import { PageTitle } from '../components/Shell'
 import {
@@ -314,6 +314,17 @@ export function Proxy() {
               <p>· 没有用户名/密码 —— 局域网里的代理工具通常不开认证。</p>
               <p>· 全局一个入口，所有车道共用 —— 上游按出口 IP 记额度，分多个代理只会把额度打散。</p>
               <p>· 修改立即生效 —— 已建立的连接走完就断，新连接全部走新配置。</p>
+              {/* ⚠️ **连不上时最常见的原因** ——
+                  代理工具（Clash / v2ray / Surge）默认只监听 127.0.0.1，
+                  也就是"只允许本机连"。FMH 跑在 NAS 上时，
+                  那是另一台机器 —— 连 127.0.0.1 连的是 NAS 自己，不是那台电脑。
+                  必须把代理工具的「允许局域网连接 / allow-lan」打开，
+                  并用那台电脑的局域网 IP（不是 127.0.0.1）来填。 */}
+              <p>
+                · 连不上时先看这条：代理工具默认只允许本机连（allow-lan 关着）——
+                要把它打开，并且地址填**那台电脑的局域网 IP**，不能填 127.0.0.1
+                （填 127.0.0.1 连的是 FMH 自己）。
+              </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 pt-1">

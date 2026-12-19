@@ -3,7 +3,9 @@ package lane
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -313,29 +315,115 @@ func (m *ProxyManager) LastCheck() ProxyState {
 // 8 秒不够；15 秒覆盖住，还留给"检测中…"的按钮一个合理的等待上限。
 const proxyTestTimeout = 15 * time.Second
 
+// proxyProbeTargets 是代理连通性检测用的回显目标（按顺序试，任一成功即算通）。
+//
+// ⚠️ **必须多目标** ——
+//
+//	早先只用 api.ipify.org 一个，它一旦不可达（国内被重置、被墙、
+//	限流），用户就会看到「连不上代理」——
+//	哪怕代理本身好好地在那儿。实测 api.ipify.org 会直接
+//	「远程主机强迫关闭了一个现有的连接」（WinError 10054）。
+//
+//	所以这里给一组互为备份的目标：任一能穿过代理答上来，
+//	就说明代理这一跳是通的。
+//
+// ⚠️ 目标都选**轻量**的（回显一个 IP 或干脆只要一个 HTTP 响应），
+//
+//	检测的是"代理能不能转发"，不是"目标站有没有内容"。
+var proxyProbeTargets = []string{
+	"https://api.ip.sb/geoip",
+	"https://icanhazip.com",
+	"https://ipinfo.io/json",
+	"https://myip.ipip.net",
+	"https://api.ipify.org",
+}
+
 // connectThroughProxy 经代理发一个最小请求，验证代理能转发。
 //
-// ⚠️ 用 CONNECT 而不是 GET ——
+// ⚠️ **必须分清两种失败** ——
 //
-//	GET 要代理自己去连目标，报错时你分不清
-//	"代理坏了"还是"目标挂了"。
-//	CONNECT 成功 = 代理确认了自己能转发，
-//	失败也只会是代理的问题（目标地址是写死的可靠域名）。
+//	① 连不上**代理本身**（本机 → 代理这一跳就断了）
+//	② 连上了代理，但**目标**不可达
+//
+//	早先把两者都报成「连不上代理」，用户一看就去查代理工具 ——
+//	而实际是目标站被墙/限流，方向完全错了。
+//	所以这里先用**握手**探代理本身：握手成功 = 代理活着，
+//	之后的失败一律归到"目标不可达"。
+//
+// ⚠️ **逐个目标试** —— 单个目标不可达不能判"代理挂了"：
+//
+//	那是目标站的问题，不是代理的问题。任一目标穿过代理答上来就算通。
 func connectThroughProxy(ctx context.Context, client *http.Client, cfg ProxyConfig) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, proxyTestTimeout)
 	defer cancel()
 
-	// 目标用一个**稳定且轻量**的地址 —— 任何代理都放行的 443。
-	req, err := http.NewRequestWithContext(ctx, http.MethodHead, "https://api.ipify.org", nil)
-	if err != nil {
-		return "", err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
+	// ── 第一跳：代理本身通不通 ──
+	//
+	// 直接对代理地址做一次 TCP 连接 —— 不经过它、不发业务流量。
+	// 这一跳通了，才说明"代理服务器活着"。
+	if err := dialProxyServer(ctx, cfg); err != nil {
 		return "", fmt.Errorf("连不上代理 %s: %v", cfg.Address(), cleanProxyErr(err))
 	}
-	defer resp.Body.Close()
-	return "", nil
+
+	// ── 第二跳：经代理到目标 ──
+	var lastErr error
+	for _, target := range proxyProbeTargets {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		req.Header.Set("User-Agent", "free-model-house")
+		resp, err := client.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+		// 代理把请求转给了目标并拿回了响应 —— 这一跳是通的。
+		// 目标回 4xx/5xx 也算数（代理确实转发了）。
+		return "", nil
+	}
+	if lastErr == nil {
+		return "", errors.New("没有可用的检测目标")
+	}
+	// ⚠️ **代理是通的**，到这儿失败的是目标站 —— 别再说"连不上代理"。
+	return "", fmt.Errorf("代理 %s 连通，但检测目标不可达: %v", cfg.Address(), cleanProxyErr(lastErr))
+}
+
+// dialProxyServer 探一下代理服务器本身在不在。
+//
+// ⚠️ **只做 TCP 连接** —— 不发任何业务流量：
+//
+//	这一步只回答"代理进程活着、端口开着吗"，
+//	把"代理挂了"与"目标不可达"分开。
+func dialProxyServer(ctx context.Context, cfg ProxyConfig) error {
+	addr := cfg.Address()
+	if addr == "" {
+		return errors.New("代理地址为空")
+	}
+	u, err := url.Parse(addr)
+	if err != nil {
+		return errors.New("代理地址无法解析")
+	}
+	host := u.Host
+	if u.Port() == "" {
+		switch u.Scheme {
+		case "https":
+			host = host + ":443"
+		case "socks5":
+			host = host + ":1080"
+		default:
+			host = host + ":80"
+		}
+	}
+	d := net.Dialer{Timeout: 8 * time.Second}
+	conn, err := d.DialContext(ctx, "tcp", host)
+	if err != nil {
+		return err
+	}
+	return conn.Close()
 }
 
 // cleanProxyErr 把连接错误里的地址信息剥掉 ——

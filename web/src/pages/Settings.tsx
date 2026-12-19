@@ -415,7 +415,16 @@ function UpdateCard() {
             ) : null}
           </>
         ) : result?.error ? (
-          <div className="text-[var(--ink-3)]">检查失败：{result.error}</div>
+          <>
+            <div className="text-[var(--ink-3)]">检查失败：{result.error}</div>
+            {/* ⚠️ **国内最常见的原因是"这台机器出不去"** ——
+                出口代理页能配代理，但检查更新走的是同一条出口，
+                代理不通这里就查不到。给一句可操作的提示，
+                免得用户在设置页反复点。 */}
+            <div className="text-[11.5px] text-[var(--ink-3)]">
+              国内网络下多半是出不去：去「出口代理」页确认代理连通，或稍后再试。
+            </div>
+          </>
         ) : result ? (
           <div className="flex items-center gap-2">
             <CheckCircle2 size={13} className="text-[var(--ok)]" />
