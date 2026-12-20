@@ -16,9 +16,7 @@ import (
 	"github.com/aBon579/free-model-house/internal/lane"
 	"github.com/aBon579/free-model-house/internal/loghub"
 	"github.com/aBon579/free-model-house/internal/store"
-)
-
-// customKeyMeta 是自定义端点的**元数据**（不含 Key）。
+)// customKeyMeta 是自定义端点的**元数据**（不含 Key）。
 type customKeyMeta struct {
 	ID      string   `json:"id"`
 	Name    string   `json:"name"`
@@ -71,6 +69,33 @@ func (a *Admin) customKeyMetas() []customKeyMeta {
 	out := []customKeyMeta{}
 	if _, err := a.db.GetJSON(store.SettingCustomProviders, &out); err != nil {
 		return []customKeyMeta{}
+	}
+	return out
+}
+
+// customProviderSlug 把端点名称清洗成模型 id 用的 provider 段：
+// 统一小写，只保留字母/数字/连字符，空白折叠成连字符，限长 40。
+// 「Agnes」「agnes」「  Agnes Pro 」→「agnes」「agnes-pro」。
+func customProviderSlug(name string) string {
+	var sb strings.Builder
+	lastDash := false
+	for _, r := range strings.ToLower(strings.TrimSpace(name)) {
+		switch {
+		case r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-':
+			sb.WriteRune(r)
+			lastDash = r == '-'
+		default:
+			// 空白与其它字符（含中文、斜杠、点号）统一折叠成连字符：
+			// provider 段是模型 id 的一个路径段，必须保持结构可拆分。
+			if !lastDash {
+				sb.WriteRune('-')
+				lastDash = true
+			}
+		}
+	}
+	out := strings.Trim(sb.String(), "-")
+	if len(out) > 40 {
+		out = strings.TrimRight(out[:40], "-")
 	}
 	return out
 }
@@ -177,7 +202,20 @@ func (a *Admin) handleCustomKeyCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	id := store.GenerateKey("ck-")
+	// ⚠️ 端点 id 直接用名称 slug（`custom/agnes/模型名`），不再用随机
+	// `ck-` 串 —— agent 端看到的模型 id 可读、可预测。同名的两个端点
+	// 会让模型 id 二义，必须拒绝。
+	id := customProviderSlug(body.Name)
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "名称需包含字母或数字（用于生成模型 id，如 custom/agnes/…）"})
+		return
+	}
+	for _, m := range a.customKeyMetas() {
+		if m.ID == id {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "已有同名端点（" + id + "），请换个名称或先删除旧端点"})
+			return
+		}
+	}
 	sealed, err := a.vault.Seal(body.APIKey)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "加密 Key 失败: " + err.Error()})
