@@ -47,6 +47,10 @@ type Model struct {
 	Multiplier    *float64 `json:"multiplier,omitempty"`
 	Function      string   `json:"function,omitempty"`
 	MaxMode       bool     `json:"maxMode,omitempty"`
+	// ConfigSource / Provider 来自动态目录条目，llm_utils_chat 的 body 需要
+	// 原样回传（config_source 缺省按预置模型 1 处理）。
+	ConfigSource int    `json:"configSource,omitempty"`
+	Provider     string `json:"provider,omitempty"`
 }
 
 type Balance struct {

@@ -2,6 +2,7 @@ package credit
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -66,6 +67,25 @@ func traeTestBody(t *testing.T, p Prepared) map[string]any {
 	}
 	return m
 }
+
+// traeTestUUIDShape 校验 8-4-4-4-12 的小写十六进制 UUID 形状。
+func traeTestUUIDShape(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i, r := range s {
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if r != '-' {
+				return false
+			}
+			continue
+		}
+		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f') {
+			return false
+		}
+	}
+	return true
+}
 func traeTestNoNetwork(t *testing.T) Adapter {
 	return traeTestAdapter(t, func(*http.Request, map[string]any) (int, string) {
 		t.Fatal("unexpected upstream request")
@@ -119,22 +139,29 @@ func TestTraeLoginMetadataAndTokenRotation(t *testing.T) {
 	if u.Host != "www.trae.cn" || u.Path != "/authorization" || q.Get("auth_callback_url") != traeCallback {
 		t.Fatal("wrong browser authorization endpoint")
 	}
-	for _, key := range []string{"login_version", "auth_from", "login_channel", "plugin_version", "auth_type", "client_id", "redirect", "login_trace_id", "machine_id", "device_id", "x_device_id", "x_machine_id", "x_device_brand", "x_device_type", "x_os_version", "x_app_version", "x_app_type"} {
+	for _, key := range []string{"login_version", "auth_from", "login_channel", "plugin_version", "auth_type", "client_id", "redirect", "login_trace_id", "machine_id", "device_id", "x_device_id", "x_machine_id", "x_device_type", "x_app_version", "x_app_type", "code_challenge", "code_challenge_method"} {
 		if q.Get(key) == "" {
 			t.Fatalf("missing login parameter %s", key)
 		}
 	}
 	// client_id 认的是**客户端产品**，不是本次会话 —— 授权页第一屏就按它判决，
 	// 发随机值过去只会得到「登录失败」，用户连授权按钮都看不到。
-	if q.Get("client_id") != traeOAuthClient || login.Data.Text("clientId") != traeOAuthClient {
-		t.Fatal("授权链接必须带产品 client_id")
+	if q.Get("client_id") != traeSoloClient || login.Data.Text("clientId") != traeSoloClient {
+		t.Fatal("授权链接必须带 solo 域 client_id")
 	}
-	// trace 由设备号派生（对齐官方 machineTraceID），它是回调反查本次会话的凭据。
-	if want := traeTraceID(login.Data.Text("machineId"), login.Data.Text("deviceId")); q.Get("login_trace_id") != want || login.Data.Text("login_trace_id") != want {
-		t.Fatalf("login_trace_id 应由 machineId+deviceId 派生，实际 %q 期望 %q", q.Get("login_trace_id"), want)
+	// solo 域是 PKCE：challenge = S256(verifier)，会话数据里存 verifier 与设备密钥。
+	if q.Get("code_challenge_method") != "S256" {
+		t.Fatal("PKCE challenge method must be S256")
 	}
-	if login.Data.Text("appVersion") != traeVersion {
-		t.Fatal("login metadata not retained")
+	sum := sha256.Sum256([]byte(login.Data.Text("codeVerifier")))
+	if q.Get("code_challenge") != base64.RawURLEncoding.EncodeToString(sum[:]) {
+		t.Fatal("code_challenge 不匹配 codeVerifier")
+	}
+	if login.Data.Text("devicePrivateKey") == "" || login.Data.Text("deviceInfo") == "" {
+		t.Fatal("登录会话缺少 solo 域设备密钥")
+	}
+	if q.Get("login_trace_id") == "" || q.Get("login_trace_id") != login.Data.Text("login_trace_id") {
+		t.Fatal("login_trace_id 未在链接与会话间保持一致")
 	}
 	second, err := a.StartLogin(context.Background(), "default")
 	if err != nil {
@@ -427,15 +454,30 @@ func TestTraePrepareHeadersToolsImagesAndHistory(t *testing.T) {
 	for k, want := range map[string]string{
 		"Accept": "text/event-stream", "Content-Type": "application/json", "Authorization": "Cloud-IDE-JWT mock-access", "X-Cloudide-Token": "mock-access", "X-Ide-Token": "mock-access", "X-Uid": "test-user-123",
 		"X-App-Id": "6eefa01c-1036-4c7e-9ca5-d891f63bfcd8", "X-App-Version": "default", "X-Ide-Version": "0.1.52", "X-Ide-Version-Code": "20260811", "X-App-Version-Code": "20260811",
-		"X-Ide-Version-Type": "stable", "X-Device-Type": "macos", "X-OS-Version": "macOS 15.7.4", "X-Device-Brand": "Apple", "Request-Traffic-Type": "prod", "X-Machine-Id": "mock-machine", "X-Device-Id": "mock-device", "User-Agent": "Trae/0.1.52",
+		"X-Ide-Version-Type": "stable", "X-Device-Type": "windows", "X-OS-Version": "Windows 11 Pro", "X-Device-Brand": "83DG", "X-Device-Cpu": "AMD", "X-System-Type": "Windows", "Request-Traffic-Type": "prod", "X-Machine-Id": "mock-machine", "X-Device-Id": "mock-device", "User-Agent": "Trae/0.1.52",
 	} {
 		if p.Headers[k] != want {
 			t.Fatalf("wrong header %s", k)
 		}
 	}
+	// x-request-id 每请求随机生成：只验证存在且是 UUID 形状。
+	if !traeTestUUIDShape(p.Headers["X-Request-Id"]) {
+		t.Fatal("missing or malformed X-Request-Id")
+	}
 	body := traeTestBody(t, p)
-	if body["model"] != in.Model.ID || body["config_name"] != in.Model.ID || body["function"] != "solo_agent" || body["stream"] != true || body["reasoning_effort"] != "high" || body["max_tokens"] != float64(32000) || body["tool_choice"] != "auto" {
+	if body["model"] != in.Model.ID+"__dev" || body["config_name"] != in.Model.ID || body["function"] != "solo_agent" || body["stream"] != true || body["reasoning_effort"] != "high" || body["tool_choice"] != "auto" {
 		t.Fatal("wrong TRAE body")
+	}
+	// llm_utils_chat 最小形状：无 max_tokens（输出预算由目录决定）；
+	// session/conversation 是 UUID 形状且同值；模型目录字段齐备。
+	if _, exists := body["max_tokens"]; exists {
+		t.Fatal("normal mode must not send max_tokens")
+	}
+	if !traeTestUUIDShape(Text(body["session_id"])) || body["conversation_id"] != body["session_id"] {
+		t.Fatal("session/conversation must be identical UUIDs")
+	}
+	if body["model_name"] != in.Model.ID+"__dev" || body["model"] != in.Model.ID+"__dev" || body["config_source"] != float64(1) || body["is_custom_model"] != false {
+		t.Fatal("missing llm_utils_chat catalog fields")
 	}
 	ms := Array(body["messages"])
 	if len(ms) != 7 || Object(ms[3])["tool_call_id"] != "call_1" || Object(ms[4])["tool_call_id"] != "call_2" || Object(ms[5])["role"] != "user" {
