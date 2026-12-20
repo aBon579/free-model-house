@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/aBon579/free-model-house/internal/lane"
@@ -30,10 +31,15 @@ func updateSourcesStub(t *testing.T, urls []string) {
 }
 
 // 假代理：把收到的请求记下来，转发到目标站。
-func stubProxy(t *testing.T, hits *int) *httptest.Server {
+//
+// ⚠️ **计数必须用原子操作** ——
+//
+//	handler 跑在 HTTP server 的 goroutine 里，而测试主 goroutine 会读它；
+//	裸 `*hits++` 与主 goroutine 的读构成数据竞争，`-race` 会直接报出来。
+func stubProxy(t *testing.T, hits *atomic.Int64) *httptest.Server {
 	t.Helper()
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		*hits++
+		hits.Add(1)
 		outReq, err := http.NewRequest(r.Method, r.URL.String(), r.Body)
 		if err != nil {
 			w.WriteHeader(500)
@@ -90,9 +96,9 @@ func defaultProxyConfigForTest() lane.ProxyConfig {
 // 配了代理之后，检查更新的请求必须经过代理。
 func TestUpdateCheckUsesConfiguredProxy(t *testing.T) {
 	// 目标站：假装是 GitHub release 接口。
-	var apiHits int
+	var apiHits atomic.Int64
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		apiHits++
+		apiHits.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"tag_name":     "v99.0.0",
@@ -102,7 +108,7 @@ func TestUpdateCheckUsesConfiguredProxy(t *testing.T) {
 	}))
 	defer api.Close()
 
-	var proxyHits int
+	var proxyHits atomic.Int64
 	proxy := stubProxy(t, &proxyHits)
 
 	// 把源指向目标站（经代理可达）。
@@ -123,19 +129,19 @@ func TestUpdateCheckUsesConfiguredProxy(t *testing.T) {
 	if res.Latest != "v99.0.0" {
 		t.Fatalf("拿到的版本不对: %q", res.Latest)
 	}
-	if proxyHits == 0 {
-		t.Fatalf("请求没走代理（代理命中 %d 次）—— 检查更新绕过了用户配的出口", proxyHits)
+	if proxyHits.Load() == 0 {
+		t.Fatalf("请求没走代理（代理命中 %d 次）—— 检查更新绕过了用户配的出口", proxyHits.Load())
 	}
-	if apiHits == 0 {
+	if apiHits.Load() == 0 {
 		t.Fatalf("代理没有把请求转发出去")
 	}
 }
 
 // 不配代理时，检查更新应当能直连（别把功能弄坏）。
 func TestUpdateCheckWorksWithoutProxy(t *testing.T) {
-	var apiHits int
+	var apiHits atomic.Int64
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		apiHits++
+		apiHits.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"tag_name": "v0.0.1"})
 	}))
@@ -154,7 +160,7 @@ func TestUpdateCheckWorksWithoutProxy(t *testing.T) {
 	if res.Error != "" {
 		t.Fatalf("直连时检查更新失败: %s", res.Error)
 	}
-	if apiHits == 0 {
+	if apiHits.Load() == 0 {
 		t.Fatalf("直连没有打到目标站")
 	}
 }

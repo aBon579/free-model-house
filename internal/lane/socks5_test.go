@@ -40,14 +40,21 @@ func socks5OnlyServer(t *testing.T, firstByte chan<- []byte) string {
 				_ = c.SetDeadline(time.Now().Add(5 * time.Second))
 				buf := make([]byte, 64)
 				n, _ := c.Read(buf)
+				// ⚠️ **必须拷一份再发** ——
+				//
+				//	buf 是这个 goroutine 复用的缓冲区（下面还会再 Read 一次），
+				//	直接把 buf[:n] 送进 channel 的话，接收方读它的同时
+				//	这里正在写同一块内存 —— `-race` 会直接报数据竞争。
+				first := make([]byte, n)
+				copy(first, buf[:n])
 				select {
-				case firstByte <- buf[:n]:
+				case firstByte <- first:
 				default:
 				}
 				// SOCKS5 握手应答：版本 5、方法 0（无认证）。
 				_, _ = c.Write([]byte{0x05, 0x00})
 				// 然后它就不认 HTTP 了 —— 一直等，直到对端断开。
-				_, _ = c.Read(buf)
+				_, _ = c.Read(make([]byte, 64))
 			}(conn)
 		}
 	}()

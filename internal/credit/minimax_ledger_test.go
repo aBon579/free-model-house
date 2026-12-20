@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -27,7 +28,7 @@ import (
 
 // minimaxLedgerServer 模拟上游的记账规矩：
 // 带客户端身份 + yy 头才发积分；否则回"成功"但不记账。
-func minimaxLedgerServer(t *testing.T, ledger *int) *httptest.Server {
+func minimaxLedgerServer(t *testing.T, ledger *atomic.Int64) *httptest.Server {
 	t.Helper()
 	detail := `{"remaining_amount":"100.00","granted_amount":"200.00","consumed_amount":"100.00"}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -50,7 +51,7 @@ func minimaxLedgerServer(t *testing.T, ledger *int) *httptest.Server {
 		case strings.Contains(r.URL.Path, "signin/claim"):
 			w.WriteHeader(200)
 			if isClient {
-				*ledger++
+				ledger.Add(1)
 				_, _ = w.Write([]byte(`{"base_resp":{"status_code":0},"data":{"claim_result":1,"day_no":2,"points":20,"claim_id":"c1"}}`))
 			} else {
 				// ⚠️ 假成功：回成功，但不发积分（上游对非客户端请求就是这样）。
@@ -67,7 +68,7 @@ func minimaxLedgerServer(t *testing.T, ledger *int) *httptest.Server {
 
 // 领取必须让上游**真的记一笔** —— 只回 200 不算成功。
 func TestMinimaxClaimActuallyCreditsWhenClientIdentityPresent(t *testing.T) {
-	ledger := 0
+	ledger := atomic.Int64{}
 	server := minimaxLedgerServer(t, &ledger)
 	a := &minimaxAdapter{client: server.Client(), accountHost: server.URL, apiHost: server.URL}
 	c := Credential{"accessToken": "mmoat_x", "refreshToken": "mmort_x"}
@@ -79,15 +80,15 @@ func TestMinimaxClaimActuallyCreditsWhenClientIdentityPresent(t *testing.T) {
 	if !res.Claimed {
 		t.Fatalf("该判成领到了: %+v", res)
 	}
-	if ledger != 1 {
+	if ledger.Load() != 1 {
 		t.Fatalf("上游没记账（ledger=%d）—— 请求缺客户端身份参数或 yy 头，"+
-			"上游会回假成功：签到显示成功，余额却不变", ledger)
+			"上游会回假成功：签到显示成功，余额却不变", ledger.Load())
 	}
 }
 
 // 余额查询也要带客户端身份 —— 否则上游回空账本，页面显示余额 0。
 func TestMinimaxCreditsRequestCarriesClientIdentity(t *testing.T) {
-	ledger := 0
+	ledger := atomic.Int64{}
 	server := minimaxLedgerServer(t, &ledger)
 	a := &minimaxAdapter{client: server.Client(), accountHost: server.URL, apiHost: server.URL}
 	c := Credential{"accessToken": "mmoat_x", "refreshToken": "mmort_x"}

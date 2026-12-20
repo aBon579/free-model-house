@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -129,9 +130,12 @@ func TestProxyProbeSucceedsWithWorkingProxy(t *testing.T) {
 	defer api.Close()
 
 	// 代理
-	var proxied int
+	//
+	// ⚠️ 计数用原子操作 —— handler 跑在 HTTP server 的 goroutine 里，
+	// 裸 `proxied++` 与主 goroutine 的读构成数据竞争，`-race` 会报出来。
+	var proxied atomic.Int64
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		proxied++
+		proxied.Add(1)
 		outReq, err := http.NewRequest(r.Method, r.URL.String(), nil)
 		if err != nil {
 			w.WriteHeader(500)
@@ -162,7 +166,7 @@ func TestProxyProbeSucceedsWithWorkingProxy(t *testing.T) {
 	if _, err := connectThroughProxy(context.Background(), client, cfg); err != nil {
 		t.Fatalf("可用的代理却检测失败: %v", err)
 	}
-	if proxied == 0 {
+	if proxied.Load() == 0 {
 		t.Fatalf("请求没经过代理")
 	}
 	_ = fmt.Sprint()
