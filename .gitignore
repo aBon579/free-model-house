@@ -18,6 +18,7 @@
 /scripts/package.sh
 /scripts/package-linux.sh
 /tools/sync-upload.py
+
 /docs/operations/部署到NAS.md
 
 # ── 本地工作记录与对照材料（不参与构建）──
@@ -68,3 +69,45 @@ qoder-machine-identity.json
 .DS_Store
 .idea/
 .vscode/
+
+# ── 抓包与开发期产物 ──
+#
+# ⚠️ **抓包落盘目录里有凭据** —— 请求头带 Authorization（access token），
+#   正文可能带用户消息。一律不进仓库。
+/scripts/captures/
+/scripts/mitmdump-*.txt
+/scripts/proxy-backup.json
+*.pcap
+*.har
+
+# 抓包脚本本身是**开发期一次性工具**（改协议时用），不是发布内容；
+# 跑一次就可能产出上面那类含凭据的文件。
+/scripts/capture-auto.py
+/scripts/capture-trae-chat.py
+/scripts/capture-trae-chat-addon.py
+
+# Python 字节码缓存
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# IDE 附件目录
+/.trae/
+
+# ── 杂项凭据与密钥文件 ──
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa
+id_ed25519
+
+# ── 编辑器与系统残留 ──
+*.bak
+*.orig
+*.swp
+*.tmp

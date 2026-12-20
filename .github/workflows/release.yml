@@ -57,11 +57,25 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          # ⚠️ **发布说明从 CHANGELOG 里抽对应版本段** ——
+          #   以前是一份静态的 .github/release-notes.md，
+          #   发新版本时忘了改，Release 页面就展示上一个版本的说明。
+          #   现在以 CHANGELOG.md 为唯一事实来源。
+          VERSION="${GITHUB_REF_NAME#v}"
+          awk -v ver="$VERSION" '
+            $0 ~ "^## \\[" ver "\\]" { grab=1; next }
+            grab && /^## \[/ { grab=0 }
+            grab { print }
+          ' CHANGELOG.md > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            echo "::error::CHANGELOG.md 里没有 [$VERSION] 段，先写好再打 tag"
+            exit 1
+          fi
           TITLE="Free Model House $GITHUB_REF_NAME"
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release edit "$GITHUB_REF_NAME" --title "$TITLE" --notes-file .github/release-notes.md
+            gh release edit "$GITHUB_REF_NAME" --title "$TITLE" --notes-file release-notes.md
           else
-            gh release create "$GITHUB_REF_NAME" --title "$TITLE" --notes-file .github/release-notes.md
+            gh release create "$GITHUB_REF_NAME" --title "$TITLE" --notes-file release-notes.md
           fi
           # 附件 —— Credit 车道的设备身份脚本只在装了 Qoder 客户端的电脑上跑得出值，
           #   而不装 git 的人恰恰是拉镜像那批。放一份在 Release 里，他们不用克隆仓库。

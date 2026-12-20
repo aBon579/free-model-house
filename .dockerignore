@@ -16,8 +16,20 @@
 *.db
 *.db-wal
 *.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
 .secret-key
 .env
+
+# 密钥与证书文件（本地生成，绝不进上下文）
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa
+id_ed25519
 
 # 开发
 *.log
@@ -26,6 +38,19 @@
 .vscode/
 .git/
 /.tmp
+
+# Python 字节码与抓包产物
+__pycache__/
+*.pyc
+/scripts/captures/
+/scripts/capture-*.py
+/scripts/mitmdump-*.txt
+/scripts/proxy-backup.json
+*.pcap
+*.har
+
+# IDE 附件
+/.trae/
 
 # ── 本地才有的东西，一律别进构建上下文 ──
 #
