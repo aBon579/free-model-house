@@ -35,6 +35,8 @@ export function RuntimeTicket({
   egressCountry,
   totalRequests,
   lastProbeAt,
+  notice,
+  float,
   className,
 }: {
   /** 进程启动时刻（epoch ms）。 */
@@ -47,6 +49,10 @@ export function RuntimeTicket({
   totalRequests?: number
   /** 上次探测时刻（epoch ms）。 */
   lastProbeAt?: number
+  /** 公告内容 —— toggle 打开后印在加长的小票上。 */
+  notice?: string
+  /** 票纸压在别的卡片上吗 —— 压着时阴影加深一档。 */
+  float?: boolean
   /** 外层类名（用来控制对齐）。 */
   className?: string
 }) {
@@ -64,5 +70,5 @@ export function RuntimeTicket({
     ['上次探测', formatClock(lastProbeAt ?? 0)],
   ]
 
-  return <TicketMachine rows={rows} className={className} />
+  return <TicketMachine rows={rows} notice={notice} float={float} className={className} />
 }

@@ -18,6 +18,8 @@ import (
 //
 // 对外模型 id 的格式是 `custom/<provider-id>/<upstream-model>`，
 // 第一个斜杠之后的部分再按 `/` 拆出 provider id 与上游模型名。
+// provider id 新端点由名称生成（小写 slug，如 agnes）；历史端点
+// 是随机 `ck-` 串，两者共存，都按 id 精确匹配。
 
 // CustomLaneID 是自定义 Key 车道的标识。
 const CustomLaneID = "custom"

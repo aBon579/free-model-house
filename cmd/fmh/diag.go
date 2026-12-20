@@ -74,6 +74,8 @@ func runDiag() int {
 		"https://opencode.ai/inference/v1/models",
 		"https://api.kilo.ai/api/gateway/models",
 		"https://openrouter.ai/api/v1/models",
+		"https://api.trae.com.cn/cloudide/api/v3/trae/GetUserInfo",
+		"https://trae-api-cn.mchost.guru/api/ide/v1/batch_get_detail_param",
 	} {
 		fmt.Printf("    %-52s ", target)
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)

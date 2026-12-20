@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Check, Copy, X } from 'lucide-react'
 import { PageTitle } from '../components/Shell'
 import { Card, CardBody, CardHeader, Badge, Button, cn } from '../components/ui'
@@ -139,6 +139,66 @@ export function QuickStart() {
   const activeTarget = targets.find((t) => t.key === active) ?? targets[0]
   const snippet = activeTarget.snippet(baseURL, lanKey)
 
+  // ⚠️ **小票压卡的固定量** —— 「现在有什么」的顶永远塞进小票下面这么深，
+  //   增加立体层次感（16 是 gap-4，14 是要盖住的深度）。
+  const TICKET_OVERLAP = 30
+
+  // ⚠️ **下边缘对齐** —— 「模型怎么写」的底要和「积分额度」的底在同一水平线。
+  //
+  //	右栏内容比左栏高时，把「现在有什么」整卡往上拉差额 ——
+  //	上拉的部分会被默认长度的小票盖住（允许的），模型怎么写随之回升。
+  //	右栏比左栏矮时不需要拉 —— 现在有什么用 flex-1 撑高吃掉富余，
+  //	和模型怎么写之间始终保持默认间距（gap-4）。
+  //
+  //	⚠️ **防抖**：量的是"当前渲染下的差值"，目标 = 当前补偿 + 差值，
+  //	对齐后差值≈0，补偿不再变化，不会在 ResizeObserver 里来回震荡。
+  const leftColRef = useRef<HTMLDivElement>(null)
+  const rightColRef = useRef<HTMLDivElement>(null)
+  const quotaWrapRef = useRef<HTMLDivElement>(null)
+  const modelWrapRef = useRef<HTMLDivElement>(null)
+  const [pullUp, setPullUp] = useState(0)
+
+  useLayoutEffect(() => {
+    const measure = () => {
+      const l = leftColRef.current
+      const r = rightColRef.current
+      const m = modelWrapRef.current
+      const q = quotaWrapRef.current
+      // ⚠️ **只在两栏并排（lg 起）时做对齐** ——
+      //   手机单列时左栏全在上面、右栏全在下面，「模型怎么写」排到
+      //   「积分额度」的下方很远，差值是巨大的正数；
+      //   照算会把「现在有什么」用负 margin 拉飞，整个版面就乱了。
+      //   并排的判据：左栏的右边缘在右栏左边缘之前（中间隔着 gap）。
+      if (
+        !l ||
+        !r ||
+        !m ||
+        !q ||
+        l.getBoundingClientRect().right > r.getBoundingClientRect().left + 1
+      ) {
+        setPullUp(0)
+        return
+      }
+      const d = Math.round(
+        m.getBoundingClientRect().bottom - q.getBoundingClientRect().bottom,
+      )
+      // 2px 容差 —— 亚像素抖动不值得拉。
+      setPullUp((prev) => {
+        const target = prev + d
+        return target > 2 ? target : 0
+      })
+    }
+    measure()
+    const ro = new ResizeObserver(measure)
+    if (leftColRef.current) ro.observe(leftColRef.current)
+    if (rightColRef.current) ro.observe(rightColRef.current)
+    window.addEventListener('resize', measure)
+    return () => {
+      ro.disconnect()
+      window.removeEventListener('resize', measure)
+    }
+  }, [])
+
   return (
     <>
       <PageTitle
@@ -147,7 +207,7 @@ export function QuickStart() {
       />
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
-        <div className="min-w-0 space-y-4">
+        <div className="min-w-0 space-y-4" ref={leftColRef}>
           {/* ① 地址与默认 Key */}
           <Card>
             <CardHeader
@@ -250,45 +310,55 @@ export function QuickStart() {
               ⚠️ **大卡内嵌小卡** —— 每个渠道一张小卡（带 logo），
               四个渠道平铺；比一堆文字行更好认。
               ⚠️ **单位不合并** —— 不同渠道的「1,000」不是一种东西，
-              所以每渠道一张卡，不做跨渠道汇总。 */}
+              所以每渠道一张卡，不做跨渠道汇总。
+              ⚠️ **固定结构** —— 没账号的渠道也把三行数据列全（显示 0），
+              「还没有账号 / 余额未知」挪到小卡右上角当角标；
+              所有渠道卡行数一致，卡片高度就不再跳。 */}
           {status?.creditDaily && status.creditDaily.length > 0 ? (
-            <Card>
-              <CardHeader
-                title="积分额度"
-                description="今天花了多少、还剩多少 —— 自己的账号，自己的额度。"
-              />
-              <CardBody>
-                <div className="grid gap-2.5 sm:grid-cols-2">
-                  {status.creditDaily.map((c) => (
-                    <div
-                      key={c.provider}
-                      className="rounded-[var(--r-md)] border border-[var(--line)] bg-[var(--surface-2)] p-3"
-                    >
-                      <div className="flex items-center gap-2">
-                        <span className="relative shrink-0">
-                          <img
-                            src={CREDIT_LOGOS[c.provider as ProviderId]}
-                            alt={c.providerName}
-                            className="h-7 w-7 rounded-[6px]"
-                            loading="lazy"
-                          />
-                          {CREDIT_LOGO_BADGE[c.provider as ProviderId] ? (
-                            <span className="absolute -bottom-1 -right-1 rounded-[3px] bg-[var(--accent)] px-[3px] text-[8px] font-semibold leading-[12px] text-white">
-                              {CREDIT_LOGO_BADGE[c.provider as ProviderId]}
+            <div ref={quotaWrapRef}>
+              <Card>
+                <CardHeader
+                  title="积分额度"
+                  description="今天花了多少、还剩多少 —— 自己的账号，自己的额度。"
+                />
+                <CardBody>
+                  <div className="grid gap-2.5 sm:grid-cols-2">
+                    {status.creditDaily.map((c) => (
+                      <div
+                        key={c.provider}
+                        className="rounded-[var(--r-md)] border border-[var(--line)] bg-[var(--surface-2)] p-3"
+                      >
+                        <div className="flex items-center gap-2">
+                          <span className="relative shrink-0">
+                            <img
+                              src={CREDIT_LOGOS[c.provider as ProviderId]}
+                              alt={c.providerName}
+                              className="h-7 w-7 rounded-[6px]"
+                              loading="lazy"
+                            />
+                            {CREDIT_LOGO_BADGE[c.provider as ProviderId] ? (
+                              <span className="absolute -bottom-1 -right-1 rounded-[3px] bg-[var(--accent)] px-[3px] text-[8px] font-semibold leading-[12px] text-white">
+                                {CREDIT_LOGO_BADGE[c.provider as ProviderId]}
+                              </span>
+                            ) : null}
+                          </span>                        <span className="truncate text-[12.5px] font-medium text-[var(--ink-2)]">
+                            {c.providerName}
+                          </span>
+                          {/* ⚠️ **没有可算的余额时给角标** ——
+                              不再占内容区：三行数据照样列出（数值 0）。 */}
+                          {!c.known ? (
+                            <span className="ml-auto shrink-0 rounded-full border border-[var(--line)] px-1.5 py-px text-[10px] text-[var(--ink-3)]">
+                              {c.accounts > 0 ? '余额未知' : '还没有账号'}
                             </span>
                           ) : null}
-                        </span>                        <span className="truncate text-[12.5px] font-medium text-[var(--ink-2)]">
-                          {c.providerName}
-                        </span>
-                      </div>
+                        </div>
 
-                      {c.known ? (
                         <div className="mt-2.5 space-y-1">
                           <div className="flex items-baseline justify-between">
                             <span className="text-[11.5px] text-[var(--ink-3)]">剩余</span>
                             <span className="tnum text-[13.5px] font-semibold text-[var(--ink)]">
-                              {formatPoints(c.remaining)}
-                              {c.unit ? (
+                              {c.known ? formatPoints(c.remaining) : '0'}
+                              {c.known && c.unit ? (
                                 <span className="ml-1 text-[11px] font-normal text-[var(--ink-3)]">
                                   {c.unit}
                                 </span>
@@ -298,42 +368,62 @@ export function QuickStart() {
                           <div className="flex items-baseline justify-between">
                             <span className="text-[11.5px] text-[var(--ink-3)]">今日消耗</span>
                             <span className="tnum text-[12.5px] font-medium text-[var(--warn)]">
-                              {formatPoints(c.usedToday)}
-                              {c.unit ? (
+                              {c.known ? formatPoints(c.usedToday) : '0'}
+                              {c.known && c.unit ? (
                                 <span className="ml-1 text-[10.5px] font-normal text-[var(--ink-3)]">
                                   {c.unit}
                                 </span>
                               ) : null}
                             </span>
                           </div>
-                          {c.total > 0 ? (
-                            <div className="flex items-baseline justify-between">
-                              <span className="text-[11.5px] text-[var(--ink-3)]">总额</span>
-                              <span className="tnum text-[11.5px] text-[var(--ink-3)]">
-                                {formatPoints(c.total)}
-                              </span>
-                            </div>
-                          ) : null}
+                          <div className="flex items-baseline justify-between">
+                            <span className="text-[11.5px] text-[var(--ink-3)]">总额</span>
+                            <span className="tnum text-[11.5px] text-[var(--ink-3)]">
+                              {c.known ? formatPoints(c.total) : '0'}
+                            </span>
+                          </div>
                         </div>
-                      ) : (
-                        <div className="mt-2.5 text-[11.5px] text-[var(--ink-3)]">
-                          {c.accounts > 0 ? '余额未知' : '还没有账号'}
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </CardBody>
-            </Card>
+                      </div>
+                    ))}
+                  </div>
+                </CardBody>
+              </Card>
+            </div>
           ) : null}
         </div>
 
-        {/* 侧栏：状态速览 */}
-        {/* ⚠️ **flex column** —— 小票用 mt-auto 沉到最底，
-            两栏的下沿（积分额度 vs 小票）就对齐了。 */}
-        <div className="flex flex-col gap-4">
-          <Card>
-            <CardHeader title="现在有什么" />
+        {/* 侧栏：小票机在顶，状态卡片跟着往下排。
+            ⚠️ **小票展开时会盖住下面两张卡** ——
+            TicketMachine 用负 margin 补偿自己的加长，
+            卡片原地不动，纸从上面压过去。
+            ⚠️ **「现在有什么」允许被默认长度的小票盖住** ——
+            两栏下边缘要对齐（见 pullUp 的测量），不够位置就把它往上拉。 */}
+        <div className="flex flex-col gap-4" ref={rightColRef}>
+          {/* ⚠️ **运行信息小票** —— 没有标题，是一块贴在状态板上的小票。
+              条形码装的是"这台机器是谁、在哪、什么版本"，
+              扫出来能对上号（贴到设备标签上用）。
+              ⚠️ **float** —— 压住下面卡片时阴影加深一档，纸才"浮"得起来。 */}
+          <RuntimeTicket
+            float={pullUp > 0}
+            startedAt={status?.startedAt}
+            egressIp={status?.egress?.ip}
+            egressCountry={status?.egress?.country}
+            totalRequests={status?.usage?.requests}
+            lastProbeAt={status?.lastProbeAt}
+            notice={status?.notice}
+          />
+
+          {/* ⚠️ **flex-1** —— 富余空间全部给这张卡吃掉（做高），
+              和「模型怎么写」的间距锁死在默认的 gap-4。
+              ⚠️ **恒定负 margin（30 = 16 间距 + 14 遮盖）** ——
+              卡顶永远塞进小票下面 14px，加立体层次；
+              pullUp 是对齐差额，再往上拉的部分小票盖得更多。 */}
+          <div
+            className="flex-1"
+            style={{ marginTop: -(TICKET_OVERLAP + 16) - pullUp }}
+          >
+            <Card className="h-full">
+              <CardHeader title="现在有什么" />
             <CardBody className="space-y-3">
               <div className="flex items-baseline justify-between">
                 <span className="text-[12.5px] text-[var(--ink-3)]">模型池</span>
@@ -392,40 +482,32 @@ export function QuickStart() {
                 ))}
               </div>
             </CardBody>
-          </Card>
+            </Card>
+          </div>
 
-          <Card>
-            <CardHeader title="模型怎么写" />
-            <CardBody>
-              <div className="space-y-2 text-[12.5px] leading-[19px] text-[var(--ink-2)]">
-                <div>
-                  模型名用 <code className="mono">车道/模型</code> 的形式：
+          {/* ⚠️ 模型怎么写固定在「现在有什么」下方一个默认间距处，
+              两栏下边缘的对齐由 flex-1（撑高）+ pullUp（上拉）共同保证。 */}
+          <div ref={modelWrapRef}>
+            <Card>
+              <CardHeader title="模型怎么写" />
+              <CardBody>
+                <div className="space-y-2 text-[12.5px] leading-[19px] text-[var(--ink-2)]">
+                  <div>
+                    模型名用 <code className="mono">车道/模型</code> 的形式：
+                  </div>
+                  <div className="mono rounded-[var(--r-sm)] bg-[var(--surface-2)] px-2 py-1.5 text-[12px]">
+                    zen/minimax-m3.1-flash-free
+                    <br />
+                    openrouter/deepseek/deepseek-r1:free
+                  </div>
+                  <div className="text-[var(--ink-3)]">
+                    也可以只写模型名，网关会自动找到它所在的车道；
+                    但两个车道有同名模型时必须写全名。
+                  </div>
                 </div>
-                <div className="mono rounded-[var(--r-sm)] bg-[var(--surface-2)] px-2 py-1.5 text-[12px]">
-                  zen/minimax-m3.1-flash-free
-                  <br />
-                  openrouter/deepseek/deepseek-r1:free
-                </div>
-                <div className="text-[var(--ink-3)]">
-                  也可以只写模型名，网关会自动找到它所在的车道；
-                  但两个车道有同名模型时必须写全名。
-                </div>
-              </div>
-            </CardBody>
-          </Card>
-
-          {/* ⚠️ **运行信息小票** —— 没有标题，是一块贴在状态板上的小票。
-              条形码装的是"这台机器是谁、在哪、什么版本"，
-              扫出来能对上号（贴到设备标签上用）。
-              ⚠️ **mt-auto** —— 沉到右栏最底，与左栏「积分额度」下沿对齐。 */}
-          <RuntimeTicket
-            className="mt-auto"
-            startedAt={status?.startedAt}
-            egressIp={status?.egress?.ip}
-            egressCountry={status?.egress?.country}
-            totalRequests={status?.usage?.requests}
-            lastProbeAt={status?.lastProbeAt}
-          />
+              </CardBody>
+            </Card>
+          </div>
         </div>
       </div>
     </>

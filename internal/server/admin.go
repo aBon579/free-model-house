@@ -498,6 +498,11 @@ func (a *Admin) handleStatus(w http.ResponseWriter, r *http.Request) {
 		// ⚠️ **进程启动时刻** —— 首页"运行时长"从这儿起算（重启归零）。
 		"startedAt": a.startedAt,
 	}
+	// ⚠️ **公告内容** —— 首页小票机展开时显示。
+	//   公告是**随版本内置**的（见 server.go 的 Notice），不走数据库设置。
+	if Notice != "" {
+		out["notice"] = Notice
+	}
 	// ⚠️ **上次探测时间** —— 精确到秒（前端显示 HH:MM:SS）。
 	//   取调度器的"最后一轮完成时刻"，没有探测过就留空。
 	if a.prober != nil {

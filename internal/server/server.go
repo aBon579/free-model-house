@@ -120,7 +120,19 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 }
 
 // Version 是版本号。
-const Version = "0.1.4"
+const Version = "0.1.5"
+
+// Notice 是**随版本内置的公告** —— 首页小票机展开时显示。
+//
+// ⚠️ FMH 没有中央服务器可以下发公告，所以公告**写死在代码里**，
+//   随版本发布一起更新：发新版时改这里，用户更新版本就看到新公告。
+// ⚠️ 留空 = 本版没有公告 —— 小票展开区显示「（暂无公告）」占位。
+var Notice = `v0.1.5 更新（12/12）：
+· TRAE 车道修复：之前一直调不出来的 TRAE 模型恢复可用
+· 渠道不再被「冷却中」误拦 —— 上游说行就行
+· TRAE 模型清单自动刷新，不再报「该账号没有此模型」
+· TRAE 遇上游版本门禁时可即时调整，无需重新构建
+· 出错提示更明确，自检新增 TRAE 连通性检查`
 
 // BuildStamp 是构建时间戳 —— 由 Dockerfile 用 -ldflags -X 注入。
 //

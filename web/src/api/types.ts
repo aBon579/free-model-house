@@ -181,6 +181,11 @@ export interface StatusResponse {
    *   关掉的车道不参与路由，它的模型不该出现在这两个数字里。
    */
   creditDaily?: CreditDaily[]
+  /**
+   * **公告内容** —— 随版本内置（后端 server.Notice），首页小票机展开时显示。
+   * 空的时候后端不发这个字段（显示占位文案）。
+   */
+  notice?: string
 }
 
 /** 检查更新的结果。 */
