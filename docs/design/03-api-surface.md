@@ -14,7 +14,7 @@ FMH 对外暴露三套标准推理协议 + 一个模型清单。所有响应遵�
 | POST | `/v1/responses` | ✅ | OpenAI Responses | 流式 / 非流式 |
 | POST | `/v1/messages` | ✅ | Anthropic Messages | 流式 / 非流式 |
 | POST | `/v1/messages/count_tokens` | ✅ | Anthropic | 本地估算 |
-| GET | `/health` | 本机免 / LAN 要 | — | 存活 |
+| GET | `/healthz` | 本机免 / LAN 要 | — | 存活（另有 `/fmh/healthcheck` 供容器 healthcheck 用） |
 | GET | `/admin` | 会话 | — | 管理台 SPA |
 | ANY | `/api/*` | 会话（密码登录） | — | 管理 API |
 
@@ -30,21 +30,23 @@ FMH 对外暴露三套标准推理协议 + 一个模型清单。所有响应遵�
 | GET | `/api/models` | 模型清单 + 探测状态 + 冷却倒计时 |
 | GET | `/api/lanes` | 车道详情 + OpenRouter 额度 |
 | GET | `/api/usage` | 用量统计（按模型聚合，含"实际服务"） |
-| GET | `/api/keys` / POST `/api/keys/rotate` | 局域网 Key 轮换 |
+| GET | `/api/keys` | 局域网 Key 列表（只回显指纹） |
+| POST | `/api/keys/create` / `/api/keys/update` / `/api/keys/delete` | Key 的增改删 |
+| POST | `/api/keys/rotate` | 局域网 Key 轮换 |
 | GET/POST | `/api/secrets` | 上游凭据（只回显指纹） |
 | GET/POST | `/api/settings` | 服务设置（LAN 档位、自动跨模型调用、探测节奏） |
 | GET | `/api/probes` | 探测结论 + 统计 |
 | POST | `/api/probes/run` | 手动探测（带 `model` 同步；不带则整轮异步） |
-| **GET** | **`/api/conformance`** | **上游合规状态** |
-| **POST** | **`/api/conformance`** | **立即做一次合规检查**（消耗一次上游推理） |
-| **POST** | **`/api/diagnostics`** | **指纹诊断** —— 定位上游改了哪一条（最多 7 次请求） |
+| GET | `/api/proxy` · POST `/api/proxy` | 出口代理的运行状态 / 配置 |
+| POST | `/api/proxy/test` · GET `/api/proxy/test` | 触发一次代理检测 / 取回结果 |
+| POST | `/api/update/check` | 检查有没有新版本 |
+| GET | `/api/logs` · `/api/logs/config` · `/api/logs/clear` | 运行日志的读取 / 级别设置 / 清空 |
+| GET | `/api/custom-keys` | 自定义端点列表（只回显指纹） |
+| POST | `/api/custom-keys/create` · `/api/custom-keys/update` · `/api/custom-keys/delete` | 自定义端点的增改删 |
+| POST | `/api/custom-keys/discover` | 从上游探测可用的自定义端点 |
 
-⚠️ `/api/probes/run` 与 `/api/conformance` **会消耗上游额度**，
+⚠️ `/api/probes/run` **会消耗上游额度**，
 界面上必须写明这一点。
-
-⚠️ `/api/diagnostics` 会发 **最多 7 次请求**（1 基线 + 6 变体）。
-变体被拒时是 403，**不花钱**；基线通过时那 1 次是真实推理，**花钱**。
-所以只在**闸门拒绝**时才跑 —— 管理台把它放在拒绝横幅里。
 
 **CORS**：`/v1/*` 允许跨域（浏览器里的 harness 能用）；
 `/admin`、`/api/*` **同源严格**（不开放 CORS）。
@@ -94,7 +96,7 @@ FMH 对外暴露三套标准推理协议 + 一个模型清单。所有响应遵�
 | `reasoning` | bool | 是否支持思考 |
 | `supported_reasoning_levels` | string[] | 该模型**实际生效**的档位。空的 = 不支持 |
 | `capability_source` | string | `probe` > `listing` > `heuristic` > `unknown` —— **结论的可信度** |
-| `lane` | string | `zen` / `openrouter` |
+| `lane` | string | `zen` / `kilo` / `openrouter` / `credit` / `custom` |
 | `state` | string | `available` / `throttled` / `region_blocked` / `unavailable` / `unknown` |
 | `ttft_ms` | int | 最近的首字延迟（平滑值）。**选模型的关键信号** |
 | `upstream_model` | string | 实际发给上游的模型 id |
@@ -162,7 +164,7 @@ Agent 需要知道**这个结论有多可靠**。一个 `heuristic` 来源的"�
 | 头 | 含义 |
 |---|---|
 | `X-FMH-Model` | **实际服务的模型**（故障转移后可能与请求的不同） |
-| `X-FMH-Lane` | `zen` / `openrouter` |
+| `X-FMH-Lane` | `zen` / `kilo` / `openrouter` / `credit` / `custom` |
 | `X-FMH-Fallback` | `true` 表示发生了故障转移 |
 | `X-FMH-Request-Id` | 请求追踪 ID（同时出现在日志里） |
 | `X-FMH-Upstream-Latency-Ms` | 首字延迟（若已测得） |
@@ -330,7 +332,7 @@ Claude Code 会调用它做预算判断。FMH **不带 tokenizer**，用启发�
 | 路径 | CORS |
 |---|---|
 | `/v1/*` | 允许所有来源（`Access-Control-Allow-Origin: *`） |
-| `/health` | 允许 |
+| `/healthz` | 允许 |
 | `/admin`, `/api/*` | **同源严格**，不返回 CORS 头 |
 
 允许的头：`Authorization, Content-Type, X-Api-Key, X-FMH-Request-Id`

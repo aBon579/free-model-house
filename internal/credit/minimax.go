@@ -110,7 +110,7 @@ const (
 	//	客户端身份参数、头里没有 `yy`，它就当这是第三方脚本，
 	//	回一个 claim_result=1（成功）+ points=400 糊弄过去，
 	//	**但账上一分不加** —— 面板仍显示"可领取"，余额纹丝不动。
-	//	（2026-12 实测：补齐后同一次领取剩余从 268.46 变成 668.46。）
+	//	（补齐客户端身份参数后，同一次领取能真正入账。）
 	//
 	//	这些值全部取自桌面客户端 3.1.26 的打包产物。
 	minimaxClientPlatform = "web"
@@ -941,7 +941,7 @@ func (a *minimaxAdapter) Claim(ctx context.Context, c Credential, id string) (Cl
 	//
 	//	缺了它们，上游会回一个**假成功**：claim_result=1（成功）、
 	//	points=400，账上一分不加，面板还是"可领取"。
-	//	（2026-12 实测：补齐后同一次领取剩余从 268.46 变成 668.46。）
+	//	（补齐客户端身份参数后，同一次领取能真正入账。）
 	now := time.Now()
 	body := []byte("{}")
 	signedPath := minimaxClientPath(minimaxSigninClaimPath+
@@ -1331,7 +1331,7 @@ func (a *minimaxAdapter) call(ctx context.Context, method, endpoint string, head
 // ⚠️ **这条网关要签名** —— 只带 Bearer 会拿到
 //
 //	HTTP 400 {"error":"invalid signature"}，签到 / 积分因此整条失效
-//	（2026-12 实测：补上两个头之后同一端点改回 401 invalid access token）。
+//	（补上这两个头之后，同一端点会改回 401 invalid access token）。
 //
 // 签名取自网页端（code.minimax.cn 3.1.26）的请求拦截器：
 //

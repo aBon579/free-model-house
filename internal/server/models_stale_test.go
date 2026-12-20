@@ -17,7 +17,7 @@ import (
 //	复刻用户场景：手动探过的 OR 模型（间隔 15 分钟），
 //	间隔内显示"可用"，过期后必须显示"未探测"。
 //
-// 用户实测：02:14 手探一次 OR 模型，之后状态一直挂着"可用"。
+// 症状：手探一次 OR 模型之后，状态一直挂着"可用"。
 // 若本测试 PASS，问题就在"NAS 跑的还是旧二进制"；
 // 若 FAIL，后端真有 bug。
 func TestHandleModelsShowsStaleAsUnknown(t *testing.T) {

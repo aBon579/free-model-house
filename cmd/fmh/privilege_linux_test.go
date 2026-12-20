@@ -13,7 +13,7 @@ import (
 //
 // ⚠️ 这条最重要 ——
 //
-//	开发机上以普通用户跑 `go run ./cmd/fmh` **不能**被降权逻辑影响。
+//	以普通用户运行时 **不能**被降权逻辑影响。
 func TestDropPrivilegesNonRootIsNoop(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("当前是 root，跳过")

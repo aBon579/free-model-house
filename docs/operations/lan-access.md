@@ -19,8 +19,8 @@
 管理台 → **API 接入**，你会看到：
 
 ```
-Base URL:  http://192.168.31.5:8678/v1
-API Key:   fmh-3f9a2b8c...
+Base URL:  http://<NAS-IP>:8678/v1
+API Key:   fmh-<40 位 hex>
 ```
 
 | 项 | 说明 |
@@ -67,7 +67,7 @@ Key 在管理台「Key Hub」里默认只显示指纹。
 ### Claude Code
 
 ```bash
-export ANTHROPIC_BASE_URL="http://192.168.31.5:8678/v1"
+export ANTHROPIC_BASE_URL="http://<NAS-IP>:8678/v1"
 export ANTHROPIC_AUTH_TOKEN="fmh-xxxxxxxx"
 ```
 
@@ -77,7 +77,7 @@ export ANTHROPIC_AUTH_TOKEN="fmh-xxxxxxxx"
 ### OpenAI 兼容（OpenCode / Cline / Aider）
 
 ```bash
-export OPENAI_BASE_URL="http://192.168.31.5:8678/v1"
+export OPENAI_BASE_URL="http://<NAS-IP>:8678/v1"
 export OPENAI_API_KEY="fmh-xxxxxxxx"
 ```
 
@@ -85,7 +85,7 @@ Python SDK：
 
 ```python
 from openai import OpenAI
-client = OpenAI(base_url="http://192.168.31.5:8678/v1", api_key="fmh-xxxxxxxx")
+client = OpenAI(base_url="http://<NAS-IP>:8678/v1", api_key="fmh-xxxxxxxx")
 ```
 
 ### OpenCode（`opencode.json`）
@@ -97,7 +97,7 @@ client = OpenAI(base_url="http://192.168.31.5:8678/v1", api_key="fmh-xxxxxxxx")
     "fmh": {
       "npm": "@ai-sdk/openai-compatible",
       "name": "Free Model House",
-      "options": { "baseURL": "http://192.168.31.5:8678/v1" },
+      "options": { "baseURL": "http://<NAS-IP>:8678/v1" },
       "models": {
         "zen/minimax-m3.1-flash-free": { "name": "MiniMax M3.1 Flash" }
       }
@@ -111,7 +111,7 @@ client = OpenAI(base_url="http://192.168.31.5:8678/v1", api_key="fmh-xxxxxxxx")
 ```json
 {
   "apiProvider": "openai",
-  "openAiBaseUrl": "http://192.168.31.5:8678/v1",
+  "openAiBaseUrl": "http://<NAS-IP>:8678/v1",
   "openAiApiKey": "fmh-xxxxxxxx"
 }
 ```
@@ -121,14 +121,14 @@ client = OpenAI(base_url="http://192.168.31.5:8678/v1", api_key="fmh-xxxxxxxx")
 ```yaml
 # ~/.aider.conf.yml
 model: openrouter/zen/minimax-m3.1-flash-free
-openai-api-base: http://192.168.31.5:8678/v1
+openai-api-base: http://<NAS-IP>:8678/v1
 openai-api-key: fmh-xxxxxxxx
 ```
 
 ### curl
 
 ```bash
-curl http://192.168.31.5:8678/v1/chat/completions \
+curl http://<NAS-IP>:8678/v1/chat/completions \
   -H "Authorization: Bearer fmh-xxxxxxxx" \
   -H "Content-Type: application/json" \
   -d '{"model":"zen/minimax-m3.1-flash-free",
@@ -156,7 +156,7 @@ FMH 会按清单里的归属解析。⚠️ 但**同名歧义**时会有问题�
 完整清单看管理台「模型清单」页，或者：
 
 ```bash
-curl http://192.168.31.5:8678/v1/models \
+curl http://<NAS-IP>:8678/v1/models \
   -H "Authorization: Bearer fmh-xxxxxxxx"
 ```
 

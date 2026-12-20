@@ -98,7 +98,7 @@ func newTransportWithProxy(cfg ProxyConfig) *http.Transport {
 	//   `CAPool()` 在**降权前**把证书读进内存了，
 	//   所以这里用内存里的那份，不再依赖文件权限。
 	//
-	//   非容器环境（Windows / 开发机）读不到那个文件 → 返回 nil →
+	//   非容器环境（Windows 等）读不到那个文件 → 返回 nil →
 	//   Go 退回系统默认证书库，行为不变。
 	if pool := CAPool(); pool != nil {
 		t.TLSClientConfig = &tls.Config{

@@ -57,8 +57,8 @@ type egressEcho struct {
 //
 // ⚠️ **每个源的 country 都必须有值**（拿不到就返回空串）——
 //
-//	probeEcho 里 `echo.country(doc)` 对 nil 函数直接调会 SIGSEGV，
-//	实测崩过一轮：ipify 那条没写 country，探通后进程崩了。
+//	probeEcho 里 `echo.country(doc)` 对 nil 函数直接调会 SIGSEGV ——
+//	ipify 那条不返回国家码，country 必须返回空串而不是 nil。
 //
 // ⚠️ 顺序是"最可靠的在前"：ipify 简单稳定；
 //
@@ -209,7 +209,7 @@ func (d *EgressDetector) probeEcho(ctx context.Context, echo egressEcho) (Egress
 		return Egress{}, &httpStatusError{code: resp.StatusCode}
 	}
 	// ⚠️ country 可能为 nil（不需要国家码的源）——
-	//   实测崩过：直接调 nil 函数 = SIGSEGV，进程整个挂。
+	//   直接调 nil 函数 = SIGSEGV，进程整个挂。
 	cc := ""
 	if echo.country != nil {
 		cc = echo.country(doc)

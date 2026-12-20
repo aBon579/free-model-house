@@ -56,7 +56,7 @@ endlocal & exit /b %RC%
 #         -OutFile <路径>     身份文件写哪儿；留空 = 桌面，相对路径按当前目录解析。
 #         -NoFile             一个文件都不生成（只想直接推网关时用）。
 #         -PrintJson          顺带打印同一份 JSON，可直接粘进 FMH 的导入框。
-#         -Gateway <地址>     可选：另外再 POST 一份给网关，例 http://192.168.1.20:8080。
+#         -Gateway <地址>     可选：另外再 POST 一份给网关，例 http://<网关地址>:8080。
 #                             这条走明文 HTTP 且要把管理台密码交给脚本，默认不用它。
 #         -Exe <路径>         手动指到 runtime-info.exe，跳过自动查找。
 #         -Password '<密码>'  管理台密码，仅 -Gateway 时用；留空则隐藏输入，不进命令行历史。
@@ -80,7 +80,7 @@ param(
     [switch]$Reveal,                        # 写完在资源管理器里打开并选中这个文件
     [switch]$NoFile,                        # 一个文件都不生成（只想直接推网关时用）
     [switch]$PrintJson,                     # 顺带打印可直接粘进 FMH「导入设备身份」的 JSON
-    [string]$Gateway,                       # 例：http://192.168.1.20:8080 ；给了才推送，否则只生成文件
+    [string]$Gateway,                       # 例：http://<网关地址>:8080 ；给了才推送，否则只生成文件
     [string]$Exe,                           # runtime-info.exe 路径，留空则自动找
     [string]$Password                       # 管理台密码；仅 -Gateway 时用，留空则安全提示输入
 )

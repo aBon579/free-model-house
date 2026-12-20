@@ -68,7 +68,7 @@ Linux 发行版（`build-linux.sh` / `Dockerfile`）**本来就带这个参数**
 两条纪律：
 
 1. **所有闸门相关的字面量集中在这一处** —— 上游改规格时只改这里。
-2. **`zen_fingerprint_test.go` 里的回归测试必须一起改** ——
+2. **`zen_test.go` 里的回归测试必须一起改** ——
    那些测试的作用就是锁住字面量，防止被"顺手优化"掉。
 
 如果你要动它，请先读 [`docs/design/01-zen-fingerprint.md`](docs/design/01-zen-fingerprint.md)。

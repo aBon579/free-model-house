@@ -653,7 +653,7 @@ func traeAgentHeaders(c Credential, stream bool) (map[string]string, error) {
 		"X-Device-Cpu": "AMD", "X-System-Type": "Windows", "Request-Traffic-Type": "prod",
 		"X-Machine-Id": c.Text("machineId"),
 		// 优先 snssdk 注册的数字设备 ID（有档案）；未注册时退回 UUID 设备 ID（会被 4011 软限流）。
-		"X-Device-Id": traeWireDeviceID(c),
+		"X-Device-Id":  traeWireDeviceID(c),
 		"X-Request-Id": traeUUID(request[:12] + "4" + request[13:16] + "8" + request[17:]),
 	} {
 		h[k] = v

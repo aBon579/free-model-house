@@ -16,7 +16,7 @@ import (
 	"github.com/aBon579/free-model-house/internal/lane"
 	"github.com/aBon579/free-model-house/internal/loghub"
 	"github.com/aBon579/free-model-house/internal/store"
-)// customKeyMeta 是自定义端点的**元数据**（不含 Key）。
+) // customKeyMeta 是自定义端点的**元数据**（不含 Key）。
 type customKeyMeta struct {
 	ID      string   `json:"id"`
 	Name    string   `json:"name"`

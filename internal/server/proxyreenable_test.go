@@ -31,7 +31,7 @@ func TestProxyTestDoesNotReenableProxy(t *testing.T) {
 	admin.SetEgress(lane.NewEgressDetector())
 
 	// ① 开着代理保存（和用户之前的操作一样）。
-	body := map[string]any{"enabled": true, "scheme": "http", "host": "192.168.5.1", "port": 7890}
+	body := map[string]any{"enabled": true, "scheme": "http", "host": "192.168.0.1", "port": 7890}
 	b1, _ := json.Marshal(body)
 	rec1 := httptest.NewRecorder()
 	req1 := httptest.NewRequest(http.MethodPost, "/api/proxy", bytes.NewReader(b1))

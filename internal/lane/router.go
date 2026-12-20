@@ -85,10 +85,10 @@ type Router struct {
 
 func NewRouter(catalog *Catalog, lanes *Registry, throttle *Book) *Router {
 	return &Router{
-		catalog:          catalog,
-		lanes:            lanes,
-		throttle:         throttle,
-		maxFailover:      8,
+		catalog:     catalog,
+		lanes:       lanes,
+		throttle:    throttle,
+		maxFailover: 8,
 		// ⚠️ **同一条车道最多试几个候选**（credit 按渠道计）。
 		//   这是替代旧文案猜测（isAccountQuota）的**结构性规则**：
 		//   同一条车道连着 2 个候选都失败，剩下的候选大概率拿到同一个
@@ -96,9 +96,9 @@ func NewRouter(catalog *Catalog, lanes *Registry, throttle *Book) *Router {
 		//   实测踩过的坑：zen 的账号级 429 文案换个措辞，
 		//   6 次尝试就全烧在一条车道上，Kilo 从头到尾没被试过。
 		maxPerLaneCandidates: 2,
-		quotaBudgetMS:    40_000,
-		slowBudgetMS:     210_000,
-		allowModelSwitch: false,
+		quotaBudgetMS:        40_000,
+		slowBudgetMS:         210_000,
+		allowModelSwitch:     false,
 		// ⚠️ 重试同模型 2 次、间隔 250ms ——
 		//   抖动类失败（传输层断开 / 5xx）通常一次就好，
 		//   两次是保险，再多就是让用户干等。

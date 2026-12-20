@@ -12,7 +12,7 @@ import (
 // ⚠️ 回显源只配了 ip 函数时（ipify 那条就是这样）：
 //
 //	探通后 `echo.country(doc)` 调到 nil → SIGSEGV → 进程整个挂掉。
-//	当时的表现是：一开代理，几秒后容器反复重启。
+//	症状：一开代理，几秒后容器反复重启。
 func TestProbeEchoNilCountryNoCrash(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"ip":"1.2.3.4"}`))
@@ -36,7 +36,7 @@ func TestProbeEchoNilCountryNoCrash(t *testing.T) {
 
 // TestEgressEchoesAllHaveCountry 验证**内置的每个回显源都带 country 函数**。
 //
-// ⚠️ 与上面的 nil 保护双保险 —— 新增源时忘了配 country，
+// ⚠️ 与上面的 nil 保护双保险 —— 新增源时漏配 country，
 //
 //	这里直接报出来，不用等线上崩。
 func TestEgressEchoesAllHaveCountry(t *testing.T) {

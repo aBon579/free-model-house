@@ -14,7 +14,7 @@ import (
 // 所有 HTTPS 都会失败（症状：模型清单全空、探测全失败）。
 // 所以在降权**之前**把证书读进内存。
 //
-// 读不到不算错 —— Windows / 开发机上本来就没这个路径。
+// 读不到不算错 —— Windows / 非容器环境下本来就没这个路径。
 
 // caCertPath 是 CA 证书包的路径。
 const caCertPath = "/etc/ssl/certs/ca-certificates.crt"

@@ -203,8 +203,6 @@ LAN agent ──[fmh-xxxx]──▶ FMH ──[Bearer public]──▶ OpenCode 
    两行 → 下次启动重新铸初始密码 `admin`（仍需改密）。
 2. 换一个空的 `FMH_DATA` 目录重新初始化 —— **已存的上游凭据会一起丢**。
 
-> 📌 待办：补一个 `fmh passwd -set <新密码>` 子命令。这是目前最明显的易用性缺口。
-
 ### 5.3 遗留：一次性登录令牌
 
 `internal/server/keys.go` 里还留着 `NewBootstrapToken` / `/api/bootstrap`

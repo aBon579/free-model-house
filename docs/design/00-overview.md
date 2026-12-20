@@ -14,7 +14,7 @@
 > **以代码为准**：
 >
 > - 规格字面量 → `internal/lane/zen_fingerprint.go`
-> - 规格的回归测试 → `internal/lane/zen_fingerprint_test.go`
+> - 规格的回归测试 → `internal/lane/zen_test.go`
 >
 > 文档里的"实测（2026-10-19）"标注的是**当时**的观测，
 > 用来解释"为什么这么写"，不是"现在还是这样"的承诺。
@@ -118,9 +118,10 @@ FMH 选 Go 是因为**要跑在 NAS 上**。
 - `net/http` —— HTTP 服务 + 路由（标准库 `ServeMux` 在 Go 1.22+ 已支持方法与路径参数，够用）
 - `net/http/httputil` —— **反向代理**（LAN 中继用，见 §5.4）
 - `encoding/json` —— 协议编解码
-- `golang.org/x/net/http2` —— 上游 HTTP/2（免费车道对 HTTP/1.1 与 HTTP/2 无差别，但 HTTP/2 复用连接省 TLS 握手）
-- `github.com/mattn/go-sqlite3` → 改用 **`modernc.org/sqlite`**（纯 Go，无 CGO！）—— 存用量、探测结果、限流账本
-  - ⚠️ 不用 `mattn/go-sqlite3`：它需要 CGO，会破坏静态编译。
+- `github.com/ncruces/go-sqlite3` —— **SQLite 编译成 WASM**（无 CGO，可进 `scratch` 镜像）—— 存用量、探测结果、限流账本
+  - ⚠️ 不用 `github.com/mattn/go-sqlite3`：它需要 CGO，会破坏静态编译。
+  - 也不用 `modernc.org/sqlite`：它是把 C 转译成 Go，依赖树 292 MB / 5000+ 文件；
+    ncruces 只有 20 MB，性能持平。
 - 无 Web 框架。裸 `net/http` + `mux.HandleFunc`。
 
 **前端**
@@ -178,7 +179,7 @@ FMH 选 Go 是因为**要跑在 NAS 上**。
 └────────────────────┘        └──────────────────────┘
 
 局域网 Agent (Claude Code / OpenCode / Cline / 自研 agent …)
-        │  POST http://192.168.31.5:8678/v1/chat/completions
+        │  POST http://<NAS-IP>:8678/v1/chat/completions
         │  Authorization: Bearer fmh-xxxxxxxx
         ▼
    ✅ 不需要 OpenRouter Key，不需要 OpenCode 账号
@@ -589,11 +590,11 @@ X-FMH-Request-Id: ...
 
 ```bash
 # 局域网内任意机器
-export OPENAI_BASE_URL=http://192.168.31.5:8678/v1
+export OPENAI_BASE_URL=http://<NAS-IP>:8678/v1
 export OPENAI_API_KEY=fmh-xxxxxxxxxxxxxxxx
 
 # Claude Code
-export ANTHROPIC_BASE_URL=http://192.168.31.5:8678/v1
+export ANTHROPIC_BASE_URL=http://<NAS-IP>:8678/v1
 export ANTHROPIC_AUTH_TOKEN=fmh-xxxxxxxxxxxxxxxx
 ```
 
@@ -665,7 +666,7 @@ type ThrottleNote struct {
 ```
 
 **注意不对称性**：视觉能力**只能升级不能降级**。
-一次 AI 标注或规则猜测说"这个模型不支持视觉"，不应该把一次实测确认的视觉能力抹掉。
+一次规则猜测说"这个模型不支持视觉"，不应该把一次实测确认的视觉能力抹掉。
 
 **能力表是地板，不是天花板**：一张规则表（正则匹配模型名）提供基线，
 实测与上游声明在其上叠加。未匹配任何规则的模型**什么都不声称** ——
@@ -902,7 +903,7 @@ recoveries      断流续写/截断续写救回来的次数
 - **access** —— 每个**客户端请求**一行（响应完成时写）
 - **upstream** —— 每个**物理尝试**一行（包括客户端从未看到的故障转移）
 
-**存储**：SQLite（`modernc.org/sqlite`，纯 Go）。按天聚合 + 按模型明细。
+**存储**：SQLite（`ncruces/go-sqlite3`，SQLite 编译成 WASM，无 CGO）。按天聚合 + 按模型明细。
 **只存元数据，不存提示词与回答**（隐私）。
 
 **请求 ID 双向对齐**：
@@ -1121,102 +1122,108 @@ free-model-house/
 ├── .dockerignore
 ├── .env.example                  # FMH_SECRET_KEY / 端口 / 时区
 ├── go.mod
-├── Makefile                      # 开发便利（build/test/lint/dev）
 │
 ├── cmd/
 │   └── fmh/
-│       └── main.go               # 入口：配置加载 → 服务启动 → 信号处理
+│       ├── main.go               # 入口：配置加载 → 服务启动 → 信号处理
+│       ├── diag.go               # `fmh diag` 运行环境诊断
+│       └── privilege_linux.go    # 降权到 nobody（容器里需要）
 │
 ├── internal/
-│   ├── config/                   # 配置加载与校验（env + DB 覆盖）
-│   ├── server/                   # HTTP 装配、路由表、中间件
-│   │   ├── router.go             #   路由表
-│   │   ├── auth.go               #   Key 分层鉴权中间件
-│   │   ├── cors.go
-│   │   ├── logging.go            #   结构化日志 + 请求 ID
-│   │   └── admin.go              #   /api/* 管理接口
+│   ├── server/                   # HTTP 装配、路由表、管理接口
+│   │   ├── server.go             #   路由表 + 服务启动
+│   │   ├── gateway.go            #   推理面：入站 → 规范化 → 路由 → 出站 → 编码
+│   │   ├── admin.go              #   /api/* 管理接口
+│   │   ├── keys.go               #   局域网 Key 的生成/校验/指纹
+│   │   ├── credit.go             #   /api/credit/* 积分与签到
+│   │   ├── customkeys.go         #   自定义端点
+│   │   ├── update.go             #   检查更新
+│   │   ├── sse.go                #   推理面的 SSE 输出
+│   │   └── ui.go                 #   内嵌前端（//go:embed）
 │   │
-│   ├── gateway/                  # 网关核心
-│   │   ├── gateway.go            #   主编排：入站 → 规范化 → 路由 → 出站 → 编码
-│   │   ├── canonical.go          #   统一 Message / ToolDef / Turn
-│   │   ├── events.go             #   Chunk 事件定义
-│   │   ├── encoder_chat.go       #   → OpenAI Chat
-│   │   ├── encoder_responses.go  #   → OpenAI Responses
-│   │   ├── encoder_messages.go   #   → Anthropic Messages
-│   │   ├── router.go             #   候选链构造与排序
-│   │   └── errors.go             #   统一错误码与分类
-│   │
-│   ├── lane/                     # 上游源适配器
+│   ├── lane/                     # 车道：免密源、目录、探测、限流、代理
 │   │   ├── lane.go               #   Lane 接口 + 公共类型
 │   │   ├── zen.go                #   OpenCode Zen 免密车道
 │   │   ├── zen_fingerprint.go    #   ⚠️ 指纹/会话/工具闸门（核心）
-│   │   ├── zen_test.go
+│   │   ├── kilo.go               #   Kilo 免密车道
 │   │   ├── openrouter.go         #   OpenRouter :free 车道
-│   │   ├── openrouter_free.go    #   免费模型识别
+│   │   ├── custom.go             #   自定义 Key 车道
+│   │   ├── catalog.go            #   模型清单与能力元数据
+│   │   ├── probescheduler.go     #   探测与 TTFT
+│   │   ├── throttle.go           #   限流账本
+│   │   ├── router.go             #   候选链构造与排序
+│   │   ├── encoder_chat.go       #   → OpenAI Chat
+│   │   ├── encoder_responses.go  #   → OpenAI Responses
+│   │   ├── encoder_messages.go   #   → Anthropic Messages
+│   │   ├── events.go             #   Chunk 事件定义
+│   │   ├── errors.go             #   统一错误码与分类
+│   │   ├── http.go               #   共享 transport（代理在这里）
+│   │   ├── proxy.go              #   出口代理
+│   │   ├── egress.go             #   出口 IP 检测
 │   │   ├── sse.go                #   SSE 解析（上行）
-│   │   └── classify.go           #   错误分类
+│   │   └── certs.go              #   CA 证书池（降权后仍可用）
 │   │
-│   ├── catalog/                  # 模型清单与能力元数据
-│   │   ├── catalog.go            #   合并（Zen + OR + 规则表）
-│   │   ├── capability.go         #   四级信任序
-│   │   ├── probe.go              #   探测与 TTFT
-│   │   └── ttft.go               #   滑动窗口延迟
+│   ├── credit/                   # Credit 渠道：账号、凭据、额度、签到
+│   │   ├── manager.go            #   账号与凭据的生命周期
+│   │   ├── minimax.go            #   MiniMax Code 渠道
+│   │   ├── qoder.go              #   Qoder / Qoder 中国版
+│   │   ├── trae.go               #   TRAE
+│   │   ├── daily.go              #   今日消耗的基线
+│   │   └── types.go              #   公共类型
 │   │
-│   ├── throttle/                 # 限流账本
-│   │   └── throttle.go           #   短冷却、复活、账本
-│   │
-│   ├── keys/                     # Key 分层
-│   │   ├── manager.go            #   生成/校验/轮换/指纹
-│   │   └── vault.go              #   上游凭据 AES-GCM 加解密
+│   ├── creditlane/               # Credit 车道：把上游响应转成三种协议
+│   │   ├── creditlane.go
+│   │   └── stream.go
 │   │
 │   ├── store/                    # 持久化
 │   │   ├── db.go                 #   SQLite 打开、迁移
-│   │   ├── models.go             #   模型/元数据表
-│   │   ├── usage.go              #   用量表
-│   │   ├── sessions.go           #   会话映射表
-│   │   └── throttle.go           #   限流表
+│   │   ├── vault.go              #   上游凭据 AES-GCM 加解密
+│   │   ├── logs.go               #   运行日志表
+│   │   └── util.go               #   设置项读写
 │   │
-│   ├── relay/                    # LAN 中继
-│   │   └── relay.go              #   httputil.ReverseProxy + Key 替换
+│   ├── auth/                     # 管理密码
+│   │   └── password.go
 │   │
-│   ├── ui/                       # 内嵌前端
-│   │   └── embed.go              #   //go:embed all:dist
-│   │
-│   └── logx/                     # 日志
-│       └── logx.go
+│   └── loghub/                   # 日志总线
+│       └── loghub.go
 │
 ├── web/                          # 前端源码（TS）
 │   ├── package.json
-│   ├── vite.config.ts
+│   ├── vite.config.mjs
 │   ├── tsconfig.json
 │   ├── index.html
 │   └── src/
 │       ├── main.tsx
 │       ├── api/                  # 生成的 API 客户端
 │       ├── pages/
-│       │   ├── Overview.tsx      #  概览
+│       │   ├── QuickStart.tsx    #  首页速览
 │       │   ├── Models.tsx        #  模型清单（虚拟滚动 + 搜索筛选）
 │       │   ├── Access.tsx        #  API 接入（Key / 地址 / 示例）
+│       │   ├── Credit.tsx        #  积分与每日签到
+│       │   ├── Proxy.tsx         #  出口代理
 │       │   ├── Usage.tsx         #  用量看板
 │       │   ├── Sources.tsx       #  上游源管理
+│       │   ├── Logs.tsx          #  运行日志
 │       │   └── Settings.tsx      #  服务设置
-│       └── components/
+│       ├── components/           # 通用组件（小票机、卡片、toast…）
+│       └── styles/               # 设计令牌（颜色/间距/字号）
 │
 ├── docs/
 │   ├── design/                   # 设计文档
 │   │   ├── 00-overview.md
-│   │   ├── 01-architecture.md
-│   │   ├── 02-zen-fingerprint.md # ⚠️ 免密车道规格
-│   │   ├── 03-key-model.md
-│   │   └── 04-api-surface.md
-│   └── operations/
-│       ├── deployment.md
-│       ├── lan-access.md         # 局域网接入指南（各 Agent 配置片段）
-│       └── troubleshooting.md
+│   │   ├── 01-zen-fingerprint.md # ⚠️ 免密车道规格
+│   │   ├── 02-key-model.md
+│   │   ├── 03-api-surface.md
+│   │   └── 04-ui.md
+│   ├── operations/
+│   │   ├── nas-deploy.md         # NAS 部署指南
+│   │   ├── lan-access.md         # 局域网接入指南（各 Agent 配置片段）
+│   │   └── fnos-401.md           # 镜像源 401 的排查
+│   └── verification/
+│       └── upstream-conformance.md
 │
 └── scripts/
-    ├── dev.sh / dev.ps1
-    └── probe-live.sh              # 手动打真上游的连通性脚本
+    └── build-linux.sh             # 交叉编译 Linux 二进制
 ```
 
 ---
@@ -1239,7 +1246,7 @@ COPY web/ ./
 RUN npm run build            # → /internal/server/web/dist（见下方⚠️）
 
 # ── Stage 2: Go 构建 ───────────────────────────────
-FROM golang:1.24-alpine AS build
+FROM golang:1.26-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -1284,7 +1291,7 @@ bind mount 的宿主目录属主是 root:root 0755，
 **镜像大小**：Go 二进制 ~11.7MB + 前端 dist ~400KB + CA 证书 ~200KB ≈ **~15MB**。
 对比 Node 方案的 ~130MB —— 这是选 Go 的最直接收益。
 
-⚠️ `modernc.org/sqlite` 是纯 Go，能进 `scratch`；`mattn/go-sqlite3` 需要 CGO，**不能**。
+⚠️ `ncruces/go-sqlite3` 把 SQLite 编译成 WASM，能进 `scratch`；`mattn/go-sqlite3` 需要 CGO，**不能**。
 
 ### 7.2 docker-compose.yml
 
@@ -1430,5 +1437,3 @@ Claude Code 只用它做预算判断，误差可接受；**绝不能谎称精确
 - **不要通过本项目发送密码、密钥、个人身份信息、商业机密**。
 - 使用各渠道即表示同意其服务条款与用量政策。
 - FMH 与任何上游厂商无隶属或背书关系。
-
-
