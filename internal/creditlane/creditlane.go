@@ -44,7 +44,7 @@ type Backend interface {
 	Candidates(provider, model, accountID string) []credit.Account
 	Prepare(ctx context.Context, id string, in credit.Inference) (credit.Prepared, error)
 	RecordSuccess(id, model string)
-	RecordFailure(id, model string, err error, delay time.Duration, accountWide bool)
+	RecordFailure(id, model string, err error)
 	HTTPClient() *http.Client
 }
 
@@ -250,11 +250,6 @@ func (l *Lane) Do(ctx context.Context, turn *lane.Turn, emit func(lane.Chunk)) (
 	if len(cands) == 0 {
 		return nil, lane.FinishError, l.noCandidate(provider, model)
 	}
-	// 账号级冷却只有在"还有第二个账号可以轮换"时才有意义 ——
-	// 单账号渠道把整个账号冷却，等于把渠道整个关掉，
-	// 而轮换杠杆根本不存在，纯属自伤（用户切到同账号的其他模型也会被秒拒）。
-	// 这种情况降级为只冷却出事的模型。
-	rotateTarget := len(cands) > 1
 
 	// ⚠️ 两家上游的请求体**都吃 OpenAI chat 形状**。所以这里统一用 ChatWireTurn，
 	//   不能按 wire 名去拼两套消息 —— 那样只会多一套会写错的地方。
@@ -278,7 +273,7 @@ func (l *Lane) Do(ctx context.Context, turn *lane.Turn, emit func(lane.Chunk)) (
 		prepared, err := l.backend.Prepare(ctx, a.ID, in)
 		if err != nil {
 			lastErr = localError(err)
-			l.backend.RecordFailure(a.ID, model, err, coolLocal, lastErr.ScopeOf() == lane.ScopeAccount && rotateTarget)
+			l.backend.RecordFailure(a.ID, model, err)
 			continue
 		}
 		usage, finish, uerr := stream(ctx, prepared, l.backend.HTTPClient(), sink)
@@ -294,7 +289,7 @@ func (l *Lane) Do(ctx context.Context, turn *lane.Turn, emit func(lane.Chunk)) (
 			// 已经发过内容 → 只能带着这个结论收尾，不许重放。
 			return usage, lane.FinishError, uerr
 		}
-		l.backend.RecordFailure(a.ID, model, uerr, cooldownOf(uerr), uerr.ScopeOf() == lane.ScopeAccount && rotateTarget)
+		l.backend.RecordFailure(a.ID, model, uerr)
 		if !rotatable(uerr) {
 			// 换账号还会撞同一个拒绝 —— 别把整池账号挨个试一遍。
 			break
@@ -323,16 +318,15 @@ func guard(emit func(lane.Chunk)) (func(lane.Chunk), func() bool) {
 }
 
 // noCandidate 说清"这个模型现在为什么没有可用账号"。
-// 冷却、禁用、停用和缺模型必须分开，路由器才能正确决定是否继续回落。
+// 禁用、停用和缺模型必须分开，路由器才能正确决定是否继续回落。
+// ⚠️ 这里**没有冷却分支** —— 上游拒绝才是唯一的判决，
+// 本地预判只会把还能用的号拦在门外。
 func (l *Lane) noCandidate(provider, model string) *lane.Error {
 	var (
-		known          bool
-		accountCooling bool
-		modelCooling   bool
-		disabled       bool
-		offModel       bool
+		known    bool
+		disabled bool
+		offModel bool
 	)
-	now := time.Now().UnixMilli()
 	for _, a := range l.backend.Snapshot().Accounts {
 		if a.Provider != provider {
 			continue
@@ -356,27 +350,17 @@ func (l *Lane) noCandidate(provider, model string) *lane.Error {
 				offModel = true
 			}
 		}
-		if a.CooldownUntil > now {
-			accountCooling = true
-		}
-		if a.ModelCooldowns[model] > now {
-			modelCooling = true
-		}
 	}
 	switch {
 	case !known:
 		return &lane.Error{Code: lane.CodeCredential, Status: 0,
 			Message: "没有 credit 账号带着这个模型：账号可能已删除，或模型清单还没刷新"}
-	case offModel && !accountCooling && !modelCooling && !disabled:
+	case offModel && !disabled:
 		return &lane.Error{Code: lane.CodeClient, Message: "这个模型在 credit 账号里被关掉了"}
-	case accountCooling:
-		return &lane.Error{Code: lane.CodeQuota, Scope: lane.ScopeAccount, Message: "credit 账号正在冷却（上一个请求被拒），稍后再试"}
-	case modelCooling:
-		return &lane.Error{Code: lane.CodeQuota, Scope: lane.ScopeProvider, Message: "这个模型在 credit 账号里正在冷却，可切换其他模型"}
 	case disabled:
 		return &lane.Error{Code: lane.CodeCredential, Message: "credit 账号已停用"}
 	default:
-		return &lane.Error{Code: lane.CodeCredential, Message: "credit 账号已停用"}
+		return &lane.Error{Code: lane.CodeCredential, Message: "没有可用的 credit 账号"}
 	}
 }
 
@@ -448,41 +432,6 @@ func sessionID(seed string) string {
 		seed = seed[:i]
 	}
 	return strings.TrimSpace(seed)
-}
-
-// 冷却时长：被拒的账号要凉多久。
-//
-// ⚠️ 这些数字是**取舍**不是测量：太短会把同一个拒绝再撞一遍，
-//
-//	太长会让用户明明有第二个账号却等不到。
-const (
-	// coolQuota 是额度/限流类：这类冷却按小时记，几分钟太短。
-	coolQuota = 10 * time.Minute
-	// coolLocal 是 Prepare 阶段的本地失败（签名/清单/参数）：与账号状态无关，
-	//   惩罚账号是错的，所以只给一个很短的抖动窗口。
-	coolLocal = 15 * time.Second
-	// coolAuth 是凭据失效：只有重新登录才能救，凉多久都不影响结果，
-	//   给一个足够长但不至于永久的值，别在每次请求里重复审。
-	coolAuth = 30 * time.Minute
-	// coolTransient 是 5xx/超时/断流。
-	coolTransient = 60 * time.Second
-)
-
-// cooldownOf 决定一次失败要冷却多久；冷却范围由错误的 Scope 决定。
-func cooldownOf(uerr *lane.Error) time.Duration {
-	switch uerr.Code {
-	case lane.CodeQuota:
-		return coolQuota
-	case lane.CodeCredential, lane.CodeAuthRequired, lane.CodePermission:
-		return coolAuth
-	case lane.CodeClient, lane.CodeUnsupportedInput:
-		// 请求本身不合法 —— 换哪个账号都一样，罚账号只会让整池空掉。
-		return 0
-	case lane.CodeAborted:
-		return 0
-	default:
-		return coolTransient
-	}
 }
 
 // rotatable 报告**换一个账号**是否可能改变结果。

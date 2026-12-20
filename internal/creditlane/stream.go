@@ -49,7 +49,7 @@ func stream(ctx context.Context, p credit.Prepared, client *http.Client, emit fu
 	//	等于把已经调过的块序号/工具槽位/用量合并规则**再写一遍**，
 	//	两套实现只会在某次上游抖动里显出分歧。
 	if p.Wire == credit.WireMinimax {
-		return decodeMessagesStream(body, emit)
+		return decodeStream(body, "messages", emit)
 	}
 
 	tr, err := translator(p.Wire)
@@ -59,9 +59,9 @@ func stream(ctx context.Context, p credit.Prepared, client *http.Client, emit fu
 	return translateStream(body, emit, tr)
 }
 
-// decodeMessagesStream 用内置的 Anthropic Messages 解码器读一条流。
-func decodeMessagesStream(body io.Reader, emit func(lane.Chunk)) (*lane.Usage, lane.FinishReason, *lane.Error) {
-	dec, err := lane.NewStreamDecoder("messages", emit)
+// decodeStream 用内置解码器读一条标准协议的流（messages / chat / responses）。
+func decodeStream(body io.Reader, wire string, emit func(lane.Chunk)) (*lane.Usage, lane.FinishReason, *lane.Error) {
+	dec, err := lane.NewStreamDecoder(wire, emit)
 	if err != nil {
 		return nil, lane.FinishError, &lane.Error{Code: lane.CodeServer, Message: err.Error()}
 	}
@@ -486,6 +486,13 @@ func failureFrom(obj map[string]any, fallbackStatus int) *lane.Error {
 			Message: withCode("账号套餐不包含这个模型", code, obj)}
 	case code == traeBadParam:
 		return &lane.Error{Code: lane.CodeClient, Status: status, Message: withCode(text, code, obj)}
+	case looksLikeVersionGate(text):
+		// 版本门禁是**渠道级**的判决：换账号、换模型都无效，只冷却这个模型/渠道。
+		return &lane.Error{Code: lane.CodePermission, Scope: lane.ScopeProvider, Status: status,
+			Message: withCode("上游要求更新客户端版本后才能继续调用（可用 FMH_TRAE_VERSION 覆盖版本指纹后重启）", code, obj)}
+	case looksLikeRelogin(text):
+		return &lane.Error{Code: lane.CodeCredential, Status: status,
+			Message: withCode("登录态已失效，请在 Credit 页重新登录", code, obj)}
 	}
 	// 认不出来的：把 message 交给统一分类器，让它按措辞（上下文超限、
 	// 地区受限……）判；判不出来就是上游的 5xx 形状。
@@ -766,6 +773,42 @@ func looksLikeBilling(text string) bool {
 	for _, needle := range []string{
 		"daily count exceeded", "billing_error", "billing daily",
 		"额度不足", "额度用尽", "额度已用尽", "今日额度", "配额不足", "超出额度",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// looksLikeVersionGate 按措辞认「客户端版本被门禁」。
+//
+// ⚠️ 它是**兜底**：上游收紧版本、业务码又不在码表里时，文案是唯一线索。
+//
+//	关键词必须窄 —— "not supported" 这种泛词会误伤模型能力类拒绝。
+func looksLikeVersionGate(text string) bool {
+	lower := strings.ToLower(text)
+	for _, needle := range []string{
+		"版本过旧", "版本过低", "版本已停止支持", "客户端版本", "请升级客户端", "请更新客户端",
+		"client version", "upgrade your client", "unsupported client", "version is too old",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// looksLikeRelogin 按措辞认「登录态失效」。
+//
+// ⚠️ 账号体系整体迁移（TRAE 已把账号升级为豆包飞书账号体系）会让旧
+//
+//	refresh token 整批死亡，错误码未必还是 401 —— 文案兜底才接得住。
+func looksLikeRelogin(text string) bool {
+	lower := strings.ToLower(text)
+	for _, needle := range []string{
+		"重新登录", "登录已失效", "登录态失效", "登录过期", "请先登录", "登录已过期",
+		"token expired", "token invalid", "invalid token", "unauthorized", "please log in", "please sign in",
 	} {
 		if strings.Contains(lower, needle) {
 			return true

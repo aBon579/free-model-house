@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/aBon579/free-model-house/internal/credit"
 	"github.com/aBon579/free-model-house/internal/lane"
@@ -46,9 +45,6 @@ func (f *fakeBackend) Candidates(provider, model, accountID string) []credit.Acc
 			continue
 		}
 		if accountID != "" && a.ID != accountID {
-			continue
-		}
-		if a.CooldownUntil > time.Now().UnixMilli() || a.ModelCooldowns[model] > time.Now().UnixMilli() {
 			continue
 		}
 		if contains(a.DisabledModels, model) {
@@ -89,14 +85,11 @@ func (f *fakeBackend) RecordSuccess(id, model string) {
 		}
 		f.accounts[i].Error = ""
 		f.accounts[i].CooldownUntil = 0
-		delete(f.accounts[i].ModelCooldowns, model)
-		if len(f.accounts[i].ModelCooldowns) == 0 {
-			f.accounts[i].ModelCooldowns = nil
-		}
+		f.accounts[i].ModelCooldowns = nil
 	}
 }
 
-func (f *fakeBackend) RecordFailure(id, model string, err error, delay time.Duration, accountWide bool) {
+func (f *fakeBackend) RecordFailure(id, model string, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	code := "nil"
@@ -104,27 +97,10 @@ func (f *fakeBackend) RecordFailure(id, model string, err error, delay time.Dura
 	if errors.As(err, &e) {
 		code = string(e.Code)
 	}
-	f.records = append(f.records, fmt.Sprintf("fail %s %s %s", id, code, delay))
-	if delay <= 0 {
-		return
-	}
-	until := time.Now().Add(delay).UnixMilli()
+	f.records = append(f.records, "fail "+id+" "+code)
 	for i := range f.accounts {
-		if f.accounts[i].ID != id {
-			continue
-		}
-		f.accounts[i].Error = err.Error()
-		if accountWide {
-			if until > f.accounts[i].CooldownUntil {
-				f.accounts[i].CooldownUntil = until
-			}
-			continue
-		}
-		if f.accounts[i].ModelCooldowns == nil {
-			f.accounts[i].ModelCooldowns = make(map[string]int64)
-		}
-		if until > f.accounts[i].ModelCooldowns[model] {
-			f.accounts[i].ModelCooldowns[model] = until
+		if f.accounts[i].ID == id {
+			f.accounts[i].Error = err.Error()
 		}
 	}
 }
@@ -625,12 +601,15 @@ func TestRotatesToNextAccountWhenQuota(t *testing.T) {
 	}
 }
 
-func TestTraeModelCooldownDoesNotBlockManualSwitch(t *testing.T) {
+func TestModelFailureDoesNotBlockManualSwitch(t *testing.T) {
+	// 本地冷却已废除：失败只把上游判决记到账号错误字段上。
+	// 手动切换其他模型照常，重试同一模型也照常打到上游 ——
+	// 上游拒绝才是唯一的判决，本地预判只会把还能用的号拦在门外。
 	a := account("t1", "trae", "previous")
 	a.Models = append(a.Models, credit.Model{ID: "glm-5.3-flash", Name: "GLM-5.3-Flash", ContextWindow: 1000})
 	plan := "event: error\n" + `data:{"code":1005,"message":"plan"}` + "\n\n"
 	ok := "event: output\n" + `data:{"response":"通了"}` + "\n\n" + "event: done\n" + "data:{}\n\n"
-	srv := upstream(t, sseHandler(plan), sseHandler(ok))
+	srv := upstream(t, sseHandler(plan), sseHandler(ok), sseHandler(plan))
 	l, f := laneFor(srv.URL, "trae", a)
 
 	_, _, uerr := l.Do(context.Background(), turnFor("trae/previous"), nil)
@@ -638,34 +617,31 @@ func TestTraeModelCooldownDoesNotBlockManualSwitch(t *testing.T) {
 		t.Fatalf("套餐拒绝应为模型级错误：%+v", uerr)
 	}
 	stored := f.Snapshot().Accounts[0]
-	if stored.CooldownUntil != 0 || stored.ModelCooldowns["previous"] <= time.Now().UnixMilli() {
-		t.Fatalf("只应冷却 previous 模型：%+v", stored)
+	if stored.Error == "" || stored.CooldownUntil != 0 || len(stored.ModelCooldowns) != 0 {
+		t.Fatalf("失败只应记错误字段，不应写任何冷却：%+v", stored)
 	}
 
 	var got seen
 	_, _, uerr = l.Do(context.Background(), turnFor("trae/glm-5.3-flash"), got.emit)
 	if uerr != nil {
-		t.Fatalf("手动切换被其他模型的冷却挡住：%v", uerr)
+		t.Fatalf("手动切换不应被别的模型失败挡住：%v", uerr)
 	}
 	if got.text != "通了" || f.tried() != "t1,t1" {
 		t.Fatalf("切换后应继续请求同一账号：text=%q tried=%q", got.text, f.tried())
 	}
 
-	before := f.tried()
 	_, _, uerr = l.Do(context.Background(), turnFor("trae/previous"), nil)
-	if uerr == nil || uerr.Code != lane.CodeQuota || uerr.ScopeOf() != lane.ScopeProvider {
-		t.Fatalf("原模型仍应保持冷却：%+v", uerr)
+	if uerr == nil || uerr.Code != lane.CodePermission {
+		t.Fatalf("重试同一模型应如实打上游并转交判决：%+v", uerr)
 	}
-	if f.tried() != before {
-		t.Fatalf("冷却中的同一模型不应再次打上游：%q → %q", before, f.tried())
+	if f.tried() != "t1,t1,t1" {
+		t.Fatalf("同一模型的失败不应被本地拦截：%q", f.tried())
 	}
 }
 
-func TestSoloAccountQuotaCoolsOnlyTheModel(t *testing.T) {
-	// 单账号渠道的"账号级冷却"没有轮换目标 —— 等于把渠道整个关掉，
-	// 用户手动切换到同账号其他模型也会被秒拒（自伤）。降级为模型级：
-	// 出事的模型凉，其他模型照常可用。错误语义本身仍是账号级，
-	// 路由器照样按可切换处理，只是不惩罚无关模型。
+func TestSoloAccountQuotaRecordsErrorOnly(t *testing.T) {
+	// 单账号渠道的额度拒绝：错误语义保持账号级（路由器按可切换处理），
+	// 但不再冷却 —— 其他模型照常可用，同模型重试照常打到上游。
 	a := account("t1", "trae", "previous")
 	a.Models = append(a.Models, credit.Model{ID: "glm-5.3-flash", Name: "GLM-5.3-Flash", ContextWindow: 1000})
 	quota := "event: error\n" + `data:{"code":4008,"message":"额度用尽"}` + "\n\n"
@@ -678,8 +654,8 @@ func TestSoloAccountQuotaCoolsOnlyTheModel(t *testing.T) {
 		t.Fatalf("额度拒绝的错误语义应保持账号级：%+v", uerr)
 	}
 	stored := f.Snapshot().Accounts[0]
-	if stored.CooldownUntil != 0 || stored.ModelCooldowns["previous"] <= time.Now().UnixMilli() {
-		t.Fatalf("单账号只应冷却出事的模型：%+v", stored)
+	if stored.Error == "" || stored.CooldownUntil != 0 || len(stored.ModelCooldowns) != 0 {
+		t.Fatalf("单账号失败只应记错误，不应写冷却：%+v", stored)
 	}
 
 	var got seen
@@ -692,11 +668,9 @@ func TestSoloAccountQuotaCoolsOnlyTheModel(t *testing.T) {
 	}
 }
 
-func TestMultiAccountQuotaStillCoolsAccountWide(t *testing.T) {
-	// 有第二个账号可换时，账号级冷却照旧 —— 轮换杠杆存在，冷却才有意义：
-	// a1 被整个冷却，请求轮到 a2 成功。
-	// billingFrame 是额度类业务码（4008）→ failureFrom 判为 ScopeAccount，
-	// 这才是"账号级冷却"的真实来源；通用 429 是渠道级，本来就只凉模型。
+func TestQuotaFailureStillRotatesAndRecordsError(t *testing.T) {
+	// 有第二个账号可换时轮换照旧：a1 被拒（判决记进它的错误字段），
+	// 请求轮到 a2 成功。区别是 a1 不再被本地冷却。
 	srv := upstream(t, sseHandler(billingFrame()), sseHandler(textFrame("通了")+stopFrame()))
 	l, f := laneFor(srv.URL, "qoder", account("a1", "qoder", "m"), account("a2", "qoder", "m"))
 
@@ -709,8 +683,8 @@ func TestMultiAccountQuotaStillCoolsAccountWide(t *testing.T) {
 		t.Fatalf("tried = %q, want a1 再 a2", f.tried())
 	}
 	stored := f.Snapshot().Accounts[0]
-	if stored.CooldownUntil <= time.Now().UnixMilli() {
-		t.Fatalf("多账号渠道的额度拒绝应保持账号级冷却：%+v", stored)
+	if stored.Error == "" || stored.CooldownUntil != 0 || len(stored.ModelCooldowns) != 0 {
+		t.Fatalf("失败账号只应记错误，不应写冷却：%+v", stored)
 	}
 }
 
@@ -749,7 +723,7 @@ func TestRequestLevelFailureDoesNotWalkTheWholePool(t *testing.T) {
 	}
 	// ⚠️ 原因要记（Credit 页得显示为什么失败），但**不能冷却**：
 	//   因为客户端写错参数而把一张好卡关进小黑屋，是最难查的那种自伤。
-	if logged := f.logged(); logged != "fail a1 CLIENT_ERROR 0s" {
+	if logged := f.logged(); logged != "fail a1 CLIENT_ERROR" {
 		t.Errorf("records = %q, want 记原因、零冷却", logged)
 	}
 }
@@ -811,10 +785,6 @@ func TestCancelledContextStopsImmediately(t *testing.T) {
 func TestNoCandidateReasonsAreDistinct(t *testing.T) {
 	off := account("a1", "qoder", "m")
 	off.DisabledModels = []string{"m"}
-	cooling := account("a2", "qoder", "m")
-	cooling.CooldownUntil = time.Now().Add(time.Minute).UnixMilli()
-	modelCooling := account("a5", "qoder", "m")
-	modelCooling.ModelCooldowns = map[string]int64{"m": time.Now().Add(time.Minute).UnixMilli()}
 	deactivated := account("a3", "qoder", "m")
 	deactivated.Enabled = false
 
@@ -824,13 +794,12 @@ func TestNoCandidateReasonsAreDistinct(t *testing.T) {
 		want     lane.Code
 	}{
 		{"模型被关掉", []credit.Account{off}, lane.CodeClient},
-		{"账号在冷却", []credit.Account{cooling}, lane.CodeQuota},
-		{"模型在冷却", []credit.Account{modelCooling}, lane.CodeQuota},
 		{"账号被停用", []credit.Account{deactivated}, lane.CodeCredential},
 		{"没有账号带它", []credit.Account{account("a4", "qoder", "别的")}, lane.CodeCredential},
 	}
-	// ⚠️ 四种情形**必须给不同结论**：用户要看懂"等一会"和"没戏了"的区别，
+	// ⚠️ 三种情形**必须给不同结论**：用户要看懂"没戏了"和"没开"的区别，
 	//   路由器更要靠错码决定还试不试别的候选。
+	// ⚠️ 没有"冷却"情形 —— 本地冷却已废除，启用中的账号永远直接打上游。
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			l, f := laneFor(sseURL(t, textFrame("不该打到")+stopFrame()), "qoder", tc.accounts...)
