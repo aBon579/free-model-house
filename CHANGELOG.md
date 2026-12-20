@@ -49,18 +49,6 @@
 - **单账号渠道不再被连坐** —— 某个账号的额度被拒时，原来会把**整个渠道**
   一起冷却掉（单账号渠道等于渠道整个关掉）。现在降级为只冷却出事的模型，
   同账号的其他模型照常可用。
-- **发布前的文档与仓库清理** —— 设计文档里几处描述已经跟不上代码，
-  按实际实现订正：目录结构那一节原是早期规划稿（列的 `internal/gateway`、
-  `internal/catalog`、`Makefile` 等目录与文件大多并不存在），已按现在的
-  仓库重写；SQLite 依赖写成了 `modernc.org/sqlite`（实际是
-  `ncruces/go-sqlite3`，前者依赖树 292 MB，按文档去装会踩坑）；
-  Go 版本、存活端点（`/healthz`）、管理 API 清单、车道枚举同步更新。
-  另外把文档与注释里写死的局域网地址、示例 Key 换成占位符，
-  抓包脚本与开发期产物移出仓库并补进忽略规则。
-- **彻底移除 TRAE bridge 残留** —— 直连车道成型后清理桥接方案的最后一撮
-  痕迹：`FMH_TRAE_BRIDGE*` 环境变量与 bridge 分支（Prepare/creditlane 流解码）、
-  `WireTraeBridge` 帧形、`fetch-bridge-*.py` 提取脚本、.gitignore 切片段、
-  文档与历史 CHANGELOG 条目。TRAE 车道现在只有 solo 域直连一条路径。
 - **自定义 Key 端点 id 改用名称 slug** —— 新建端点的 id 由名称清洗生成
   （统一小写，仅字母/数字/连字符，空白折叠成 `-`，限长 40），模型 id 变为
   可读的 `custom/<提供商名>/<模型名>`（如 `custom/agnes/agnes-3.0-flash`）；
